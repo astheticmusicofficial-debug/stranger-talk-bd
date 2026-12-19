@@ -272,4 +272,4 @@ setInterval(() => {
   wss.clients.forEach(c => send(c, { t: 'online', n }));
 }, 3000);
 
-server.listen(PORT, () => console.log('Stranger Talk BD running on http://localhost:' + PORT));
+server.listen(PORT, '0.0.0.0', () => console.log('Stranger Talk BD running on port ' + PORT));
