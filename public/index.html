@@ -2,32 +2,18 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Stranger Talk BD - Two Strangers BD Chat Bangladesh &amp; Worldwide</title>
-<meta name="description" content="Stranger Talk BD (Two Strangers BD) is a free random chat website in Bangladesh. Connect with random people online via text, voice, or photos with no signup.">
-<meta name="keywords" content="Stranger Talk BD, two strangers bd, stranger talk, stranger chat, stranger chat bangladesh, random people chat, omegle alternative bangladesh">
-<meta name="robots" content="index, follow">
-<link rel="canonical" href="https://strangertalkbd.online/">
+<title>Stranger Talk BD: chat with a random stranger</title>
+<meta name="description" content="Stranger Talk BD: free random chat with strangers from Bangladesh and worldwide. No signup, no login. Chat in Bangla or English, send voice messages, or join the আড্ডাবাজি group chat.">
+<meta name="keywords" content="random chat Bangladesh, chat with strangers, talk to strangers online, Bangla chat, anonymous chat BD, free chat no login, Bangladeshi chat room, Omegle alternative Bangladesh, আড্ডাবাজি, অচেনা মানুষের সাথে চ্যাট">
+<link rel="canonical" href="{{ORIGIN}}/">
+<meta property="og:url" content="{{ORIGIN}}/">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#008069">
 <meta property="og:site_name" content="Stranger Talk BD">
 <meta property="og:type" content="website">
-<meta property="og:url" content="https://strangertalkbd.online/">
-<meta property="og:title" content="Stranger Talk BD - Two Strangers BD Chat">
-<meta property="og:description" content="Connect with a random person in Bangladesh or worldwide on Stranger Talk BD (Two Strangers BD). No signup, type in Bangla or English.">
+<meta property="og:title" content="Stranger Talk BD: talk to one random stranger">
+<meta property="og:description" content="No signup. Type in Bangla or English. Text, voice and photos.">
 <meta name="twitter:card" content="summary">
-<script type="application/ld+json">
-{
-  "@context": "https://schema.org",
-  "@type": "WebApplication",
-  "name": "Stranger Talk BD",
-  "alternateName": ["Two Strangers BD", "Stranger Chat BD", "Stranger Talk Bangladesh"],
-  "url": "https://strangertalkbd.online/",
-  "description": "Free random chat web application for Bangladesh and worldwide users with no signup required.",
-  "applicationCategory": "SocialNetworkingApplication",
-  "operatingSystem": "All",
-  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
-}
-</script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2325d366'/%3E%3Cpath d='M16 44V22a6 6 0 0 1 6-6h20a6 6 0 0 1 6 6v14a6 6 0 0 1-6 6H28l-12 8z' fill='white'/%3E%3C/svg%3E">
 <style>
 :root{--g:#008069;--g2:#25d366;--bg:#efeae2;--out:#d9fdd3;--in:#fff;--txt:#111b21;--sub:#667781;--line:#e9edef}
@@ -35,7 +21,7 @@
 html,body{height:100%;margin:0}
 body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans Bengali","Hind Siliguri",sans-serif;color:var(--txt);background:#d1d7db;overflow:hidden}
 button{font:inherit;cursor:pointer;border:0;background:none;color:inherit}
-.screen{display:none;height:100dvh;max-width:560px;margin:0 auto;background:#fff;position:relative;flex-direction:column}
+.screen{overflow:hidden;display:none;height:100dvh;max-width:560px;margin:0 auto;background:#fff;position:relative;flex-direction:column}
 .screen.on{display:flex}
 @media(min-width:700px){.screen{height:min(100dvh,900px);margin-top:max(0px,calc((100dvh - 900px)/2));box-shadow:0 6px 30px #0003}}
 
@@ -233,7 +219,41 @@ body.demo .theme{top:26px}
 .cta.off{opacity:.55;box-shadow:none}
 [data-theme=dark] .agree{background:#202c33}
 [data-theme=dark] .agree a{color:#25d366}
+
+/* phone fix: the input never pushes the mic button off screen */
+.field{min-width:0}.field textarea{min-width:0;width:100%}.bar{width:100%;max-width:100%}#msgs{min-width:0;overscroll-behavior:contain}
+/* group (Adda) */
+#chat.group .skip{display:none}
+#chat.group .ava svg{display:none}
+#chat.group .ava::after{content:"👥";font-size:22px}
+.sname{font-size:12.5px;font-weight:700;margin-bottom:2px;color:hsl(var(--h,150) 55% 38%)}
+[data-theme=dark] .sname{color:hsl(var(--h,150) 65% 68%)}
+.chip.sys{font-size:12px;padding:3px 10px;background:#ffffffaa;box-shadow:none}
+[data-theme=dark] .chip.sys{background:#182229}
+.cta.alt{background:transparent;color:var(--g);border:2px solid var(--g);box-shadow:none;margin-top:10px;font-size:16px;padding:13px 24px}
+[data-theme=dark] .cta.alt{color:#25d366;border-color:#25d366}
+.cta.alt small{display:block;font-size:12px;font-weight:500;opacity:.8}
+/* about + FAQ */
+.about{width:min(560px,100%);text-align:left;margin-top:34px;padding-top:26px;border-top:1px solid var(--line)}
+.about h2{font-size:22px;margin:0 0 10px}
+.about h3{font-size:17px;margin:22px 0 6px}
+.about p{color:var(--sub);line-height:1.65;font-size:15px;margin:0 0 10px}
+.about details{border:1px solid var(--line);border-radius:12px;padding:0 14px;margin:8px 0;background:#fff}
+[data-theme=dark] .about details{background:#202c33}
+.about summary{cursor:pointer;font-weight:700;padding:13px 0;list-style:none;display:flex;justify-content:space-between;gap:10px;font-size:15px}
+.about summary::-webkit-details-marker{display:none}
+.about summary::after{content:"+";color:var(--g);font-size:22px;line-height:1}
+.about details[open] summary::after{content:"−"}
+.about details p{margin:0 0 14px}
+.foot{margin:26px 0 12px;font-size:13px;color:var(--sub)}.foot a{color:var(--g);font-weight:600}
+[data-theme=dark] .foot a{color:#25d366}
+/* banned */
+#banned{align-items:center;justify-content:center;text-align:center;padding:28px}
+.bigt{font-size:36px;font-weight:800;font-variant-numeric:tabular-nums;margin:14px 0}
+.row .tick.seen,.row .pic-meta .tick.seen{color:#53bdeb}
 </style>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "What is Stranger Talk BD?", "acceptedAnswer": {"@type": "Answer", "text": "Stranger Talk BD is a free random chat website where you talk to one stranger at a time. You can meet people from Bangladesh or from all over the world. Open the site, tick the 18+ box and press Start chatting. You are connected to a real person in a few seconds."}}, {"@type": "Question", "name": "Is Stranger Talk BD free? Do I need to sign up?", "acceptedAnswer": {"@type": "Answer", "text": "It is completely free. There is no signup, no login, no email and no app to install. Just open the website on your phone or computer and start chatting."}}, {"@type": "Question", "name": "Can I chat only with people from Bangladesh?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. Choose Only Bangladesh to be matched with other people who also chose Only Bangladesh, or choose Worldwide to meet people from any country. We do not check anyone's country, so the choice shows what each person is looking for."}}, {"@type": "Question", "name": "Can I chat in Bangla?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. You can type in Bangla, English or Banglish, whatever you like. The website itself is in English so everyone can use it easily."}}, {"@type": "Question", "name": "Can I send voice messages and photos?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. Text and voice messages are unlimited. You can send up to 3 photos every 24 hours. You can also reply to a message and react to it with emojis, just like on WhatsApp."}}, {"@type": "Question", "name": "What is আড্ডাবাজি?", "acceptedAnswer": {"@type": "Answer", "text": "আড্ডাবাজি (Adda Baji) is our group chat. Up to 20 people chat together in one room. When someone leaves, a seat opens for the next person. If a room is full, you are placed in another room."}}, {"@type": "Question", "name": "Is it safe and anonymous?", "acceptedAnswer": {"@type": "Answer", "text": "There are no accounts and we do not save your chats. Links cannot be shared, which stops most spam and scams. You can report anyone who behaves badly. If more than 5 different people report a user, that user is banned for 24 hours. Never share money, OTPs or passwords with a stranger."}}, {"@type": "Question", "name": "How do I skip to the next stranger?", "acceptedAnswer": {"@type": "Answer", "text": "Press Skip at the bottom of the chat. The button changes to Sure? and a second tap takes you to the next person."}}, {"@type": "Question", "name": "Who can use this website?", "acceptedAnswer": {"@type": "Answer", "text": "You must be 18 or older. By ticking the box on the home page you confirm your age and agree to our Terms and Privacy Policy."}}, {"@type": "Question", "name": "Is this an Omegle alternative?", "acceptedAnswer": {"@type": "Answer", "text": "Omegle shut down in 2023. Stranger Talk BD is a simple random chat in the same spirit, made for Bangladesh, with a WhatsApp-style look, voice messages, group chat and safety tools."}}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebApplication", "name": "Stranger Talk BD", "url": "{{ORIGIN}}/", "applicationCategory": "SocialNetworkingApplication", "operatingSystem": "Any", "inLanguage": ["en", "bn"], "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "description": "Free random chat website for Bangladesh and worldwide. Talk to one stranger, send text and voice messages, or join the আড্ডাবাজি group chat. No signup."}</script>
 </head>
 <body>
 
@@ -252,14 +272,34 @@ body.demo .theme{top:26px}
   </div>
   <label class="agree" id="agree"><input type="checkbox" id="ageChk"><span class="box"></span><span>I am <b>18 or older</b> and agree to the rules, <a href="/terms" target="_blank" rel="noopener">Terms</a> and <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>.</span></label>
   <button class="cta" id="startBtn">Start chatting</button>
+  <button class="cta alt" id="groupBtn">👥 আড্ডাবাজি<small>Group chat · up to 20 people</small></button>
   <ul class="facts"><li>🔒 Chats are temporary and deleted when you leave</li><li>💬 Text, voice messages and 3 photos a day</li><li>🗣️ Type in Bangla or English</li></ul>
   <p class="small">We keep no chat history. You must be 18 or older to use this site. Be kind: no spam, abuse or scams.</p>
+  <section class="about" id="about">
+    <h2>About Stranger Talk BD</h2>
+    <p>Stranger Talk BD is a free random chat website for Bangladesh and the world. Meet new people, make friends and chat about anything. There is no signup and no app. You stay anonymous, and your chats are not saved.</p>
+    <p>Chat one to one with a stranger, send voice messages and photos, reply to messages and react with emojis, or join আড্ডাবাজি, our group chat for up to 20 people.</p>
+    <h2 style="margin-top:26px">Frequently asked questions</h2>
+    <details><summary>What is Stranger Talk BD?</summary><p>Stranger Talk BD is a free random chat website where you talk to one stranger at a time. You can meet people from Bangladesh or from all over the world. Open the site, tick the 18+ box and press Start chatting. You are connected to a real person in a few seconds.</p></details><details><summary>Is Stranger Talk BD free? Do I need to sign up?</summary><p>It is completely free. There is no signup, no login, no email and no app to install. Just open the website on your phone or computer and start chatting.</p></details><details><summary>Can I chat only with people from Bangladesh?</summary><p>Yes. Choose Only Bangladesh to be matched with other people who also chose Only Bangladesh, or choose Worldwide to meet people from any country. We do not check anyone's country, so the choice shows what each person is looking for.</p></details><details><summary>Can I chat in Bangla?</summary><p>Yes. You can type in Bangla, English or Banglish, whatever you like. The website itself is in English so everyone can use it easily.</p></details><details><summary>Can I send voice messages and photos?</summary><p>Yes. Text and voice messages are unlimited. You can send up to 3 photos every 24 hours. You can also reply to a message and react to it with emojis, just like on WhatsApp.</p></details><details><summary>What is আড্ডাবাজি?</summary><p>আড্ডাবাজি (Adda Baji) is our group chat. Up to 20 people chat together in one room. When someone leaves, a seat opens for the next person. If a room is full, you are placed in another room.</p></details><details><summary>Is it safe and anonymous?</summary><p>There are no accounts and we do not save your chats. Links cannot be shared, which stops most spam and scams. You can report anyone who behaves badly. If more than 5 different people report a user, that user is banned for 24 hours. Never share money, OTPs or passwords with a stranger.</p></details><details><summary>How do I skip to the next stranger?</summary><p>Press Skip at the bottom of the chat. The button changes to Sure? and a second tap takes you to the next person.</p></details><details><summary>Who can use this website?</summary><p>You must be 18 or older. By ticking the box on the home page you confirm your age and agree to our Terms and Privacy Policy.</p></details><details><summary>Is this an Omegle alternative?</summary><p>Omegle shut down in 2023. Stranger Talk BD is a simple random chat in the same spirit, made for Bangladesh, with a WhatsApp-style look, voice messages, group chat and safety tools.</p></details>
+    <h3>Stay safe</h3>
+    <p>Never send money, OTPs, passwords or private photos to a stranger. Use the menu (⋮) to report or block anyone who makes you uncomfortable.</p>
+    <p class="foot"><a href="/terms">Terms and rules</a> · <a href="/privacy">Privacy Policy</a></p>
+  </section>
+</main>
+
+<!-- BANNED -->
+<main class="screen" id="banned">
+  <div class="logo" style="background:#e53935;box-shadow:0 8px 24px #e5393555"><svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="20" fill="none" stroke="#fff" stroke-width="6"/><path d="M18 46 46 18" stroke="#fff" stroke-width="6"/></svg></div>
+  <h2 style="margin:22px 0 6px">You are banned for 24 hours</h2>
+  <p class="lead" style="margin:0 0 6px">Many people reported your behavior.</p>
+  <div class="bigt" id="banLeft">24:00:00</div>
+  <p class="small">You can use Stranger Talk BD again when the timer ends. Please follow the <a href="/terms">rules</a>.</p>
 </main>
 
 <!-- SEARCHING -->
 <main class="screen" id="search">
   <div class="radar"><span>🔎</span></div>
-  <h2 style="margin:0 0 6px">Looking for a stranger…</h2>
+  <h2 id="searchTitle" style="margin:0 0 6px">Looking for a stranger…</h2>
   <p class="lead" style="margin:0"><b class="oc">0</b> people online</p>
   <button class="ghost" id="cancelBtn">Cancel</button>
 </main>
@@ -269,12 +309,12 @@ body.demo .theme{top:26px}
   <header class="top">
     <button class="ib" id="backBtn" aria-label="Leave">←</button>
     <div class="ava"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4.5"/><path d="M3 22c0-5 4-8 9-8s9 3 9 8z"/></svg></div>
-    <div class="who"><b>Stranger</b><small id="status" style="display:none"></small><small class="onl" id="onl"><span class="dot"></span><span><b class="oc" style="display:inline;font-size:inherit;font-weight:700">0</b> online</span></small></div>
+    <div class="who"><b id="whoName">Stranger</b><small id="status" style="display:none"></small><small class="onl" id="onl"><span class="dot"></span><span id="onlTxt">0 online</span></small></div>
     <button class="ib" id="dotsBtn" aria-label="More">⋮</button>
   </header>
   <div id="msgs">
     <div class="chip">Today</div>
-    <div class="chip warn">🔒 You are chatting with a real stranger. Chats are temporary and deleted when you leave. Never share money, OTPs or passwords.</div>
+    <div class="chip warn" id="warnChip">🔒 You are chatting with a real stranger. Chats are temporary and deleted when you leave. Never share money, OTPs or passwords.</div>
     <div class="typing" id="typing"><i></i><i></i><i></i></div>
   </div>
   <div class="gone" id="gone"><p id="goneTxt">Stranger left the chat.</p><button class="cta" id="newBtn">Find a new stranger</button></div>
@@ -300,7 +340,7 @@ body.demo .theme{top:26px}
   </div>
 </main>
 
-<div id="menu"><div class="emo" id="emo"></div><div class="act"><button id="actReply">↩️ Reply</button></div></div>
+<div id="menu"><div class="emo" id="emo"></div><div class="act"><button id="actReply">↩️ Reply</button><button id="actReport" style="display:none">🚩 Report this person</button></div></div>
 
 <div class="sheet" id="leaveSheet"><div class="card"><h3>Leave this chat?</h3><p>The other person will see that you left. You cannot come back to this chat.</p><div class="btns"><button class="s" data-close>Stay</button><button class="p" id="leaveYes">Leave chat</button></div></div></div>
 
@@ -326,9 +366,20 @@ const EMOJIS = ['👍','❤️','😂','😮','😢','🙏'];
 const store = { get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
                 set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
 
-const DEMO = new URLSearchParams(location.search).has('demo');
+const DEMO = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) && new URLSearchParams(location.search).has('demo'); // demo works only on your own computer
 let ws, mode = store.get('mode', 'bd'), inChat = false, wantMatch = false;
 let online = 0, shown = 0, replyTo = null, uid = 0;
+let inGroup = false, wantGroup = false, myNick = '', myUid = 0, gcount = 0, lastKind = 'chat', reportTarget = null;
+const GROUP_MAX = 20;
+let tok = store.get('tok', null);
+if (typeof tok !== 'string' || tok.length < 8) { tok = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : 'd' + Math.random().toString(36).slice(2) + Date.now().toString(36); store.set('tok', tok); }
+
+/* ---------- links are not allowed ---------- */
+const LINK_RE = /(?:https?:\/\/|ftp:\/\/|www\.)\S+|\b(?:t\.me|wa\.me|bit\.ly|tinyurl\.com)\/?\S*|\b[\w-]+(?:\.[\w-]+)*\.(?:com|net|org|xyz|online|bd|site|link|app|info|store|shop|click|top|live|chat|gg|ly|io|me|co|tv|page|dev|cc|ru|pk)\b(?:\/\S*)?|\b\w+\s*(?:\(dot\)|\[dot\]|\sdot\s)\s*(?:com|net|org|xyz|online|bd)\b/gi;
+const hasLink = t => { LINK_RE.lastIndex = 0; return LINK_RE.test(t); };
+const stripLinks = t => t.replace(LINK_RE, '');
+let linkToastAt = 0;
+function linkWarn() { const n = Date.now(); if (n - linkToastAt > 2500) { linkToastAt = n; toast('Links are not allowed here'); } }
 const msgs = new Map(); // id -> {el, kind, preview, mine, reacts:{me,them}}
 
 /* ---------- helpers ---------- */
@@ -347,42 +398,51 @@ function fmt(s) { s = Math.round(s || 0); return Math.floor(s / 60) + ':' + Stri
 function paintOnline() {
   if (shown !== online) { shown += Math.sign(online - shown) * Math.max(1, Math.floor(Math.abs(online - shown) / 6)); if (Math.abs(online - shown) < 1) shown = online; }
   $$('.oc').forEach(e => e.textContent = shown.toLocaleString());
+  const ot = $('#onlTxt'); if (ot) ot.textContent = inGroup ? `${gcount}/${GROUP_MAX} in this room` : `${shown.toLocaleString()} online`;
 }
 setInterval(paintOnline, 120);
 
 /* ---------- socket ---------- */
 function connect() {
-  if (DEMO) return;
   ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
-  ws.onopen = () => { if (wantMatch) send({ t: 'find', mode }); };
+  ws.onopen = () => { send({ t: 'hello', tok }); if (wantMatch && !DEMO) send({ t: 'find', mode }); if (wantGroup) send({ t: 'group_join' }); };
   ws.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch { return; } handle(m); };
   ws.onclose = () => {
-    if (inChat) partnerGone('Connection lost. Please find a new stranger.');
+    if (inChat) partnerGone(inGroup ? 'Connection lost.' : 'Connection lost. Please find a new stranger.');
     setTimeout(connect, 1500);
   };
 }
 function handle(m) {
   switch (m.t) {
-    case 'online': online = m.n; if (!shown) shown = m.n; break;
+    case 'online': if (!DEMO) { online = m.n; if (!shown) shown = m.n; } break;
     case 'waiting': show('search'); break;
-    case 'matched': startChat(); break;
+    case 'matched': if (!DEMO) startChat(); break;
+    case 'banned': showBan(m.until); break;
+    case 'joined': startGroup(m); break;
+    case 'gcount': gcount = m.n; break;
+    case 'gsys': sysChip(m.text); break;
     case 'msg': incoming(m); break;
+    case 'seen': { const r = msgs.get(m.id); if (r && r.mine) { const t = r.el.querySelector('.tick'); if (t) { t.textContent = '✓✓'; t.classList.add('seen'); } } break; }
     case 'ack': { const r = msgs.get(m.id); if (r) { const t = r.el.querySelector('.tick'); if (t) t.textContent = '✓✓'; } break; }
-    case 'typing': typingUI(m.on); break;
-    case 'react': setReact(m.id, 'them', m.emoji); break;
-    case 'partner_left': partnerGone('Stranger left the chat.'); break;
+    case 'typing': typingUI(m.on, m.kind, m.nick); break;
+    case 'react': setReact(m.id, inGroup ? String(m.uid) : 'them', m.emoji); break;
+    case 'partner_left': if (!DEMO) partnerGone('Stranger left the chat.'); break;
   }
 }
 
 /* ---------- flow ---------- */
+function exitGroupUI() { inGroup = false; $('#chat').classList.remove('group'); $('#whoName').textContent = 'Stranger'; }
 function findNew() {
-  wantMatch = true; inChat = false; demoN = 0;
-  send({ t: 'find', mode });
+  wantMatch = true; wantGroup = false; inChat = false; demoN = 0; lastKind = 'chat'; exitGroupUI();
+  $('#searchTitle').textContent = 'Looking for a stranger…';
+  if (!DEMO) send({ t: 'find', mode });
   show('search');
   if (DEMO) setTimeout(() => { if (wantMatch && !inChat) startChat(); }, 1500 + Math.random() * 1000);
 }
 function startChat() {
-  inChat = true; disarmSkip();
+  unseen.clear();
+  inChat = true; disarmSkip(); exitGroupUI(); lastKind = 'chat';
+  $('#warnChip').textContent = '🔒 You are chatting with a real stranger. Chats are temporary and deleted when you leave. Never share money, OTPs or passwords.';
   $$('#msgs .row, #msgs .chip:not(:nth-child(-n+2))').forEach(e => e.remove());
   msgs.clear(); setReply(null); typingUI(false);
   $('#gone').classList.remove('on'); $('#inputWrap').style.display = '';
@@ -394,27 +454,61 @@ function startChat() {
 }
 function partnerGone(text) {
   inChat = false; disarmSkip(); typingUI(false);
+  $('#newBtn').textContent = lastKind === 'group' ? 'Rejoin আড্ডাবাজি' : 'Find a new stranger';
   setStatus('left the chat');
   $('#goneTxt').textContent = text;
   $('#gone').classList.add('on'); $('#inputWrap').style.display = 'none';
   stopRec(true); closeMenu();
 }
-function leaveToHome() { wantMatch = false; inChat = false; send({ t: 'leave' }); show('home'); }
+function leaveToHome() { wantMatch = false; wantGroup = false; inChat = false; send({ t: 'leave' }); exitGroupUI(); show('home'); }
+
+/* ---------- Adda (group chat) ---------- */
+function joinGroup() {
+  wantGroup = true; wantMatch = false; inChat = false; lastKind = 'group';
+  $('#searchTitle').textContent = 'Joining আড্ডাবাজি…';
+  send({ t: 'group_join' }); show('search');
+}
+function startGroup(m) {
+  inGroup = true; wantGroup = false; inChat = true; lastKind = 'group'; myNick = m.nick; myUid = m.uid; gcount = m.count; disarmSkip();
+  $$('#msgs .row, #msgs .chip:not(:nth-child(-n+2))').forEach(e => e.remove());
+  msgs.clear(); setReply(null); typingUI(false);
+  $('#gone').classList.remove('on'); $('#inputWrap').style.display = '';
+  $('#chat').classList.add('group'); $('#whoName').textContent = 'আড্ডাবাজি'; setStatus('');
+  $('#warnChip').textContent = `👥 You are ${m.nick}. Up to ${m.max || GROUP_MAX} people chat here. Be kind. No links, no spam. Never share money, OTPs or passwords.`;
+  $('#inp').value = ''; grow(); toggleSend(); updatePhotoBadge(); show('chat');
+  if (navigator.vibrate) navigator.vibrate(60);
+}
+function sysChip(text) {
+  const c = document.createElement('div'); c.className = 'chip sys'; c.textContent = text;
+  const box = $('#msgs'), near = box.scrollHeight - box.scrollTop - box.clientHeight < 160;
+  box.insertBefore(c, $('#typing')); if (near) box.scrollTop = box.scrollHeight;
+}
+let banT;
+function showBan(until) {
+  wantMatch = false; wantGroup = false; inChat = false; stopRec(true); exitGroupUI(); show('banned');
+  clearInterval(banT);
+  const tick = () => {
+    const s = Math.max(0, Math.round((until - Date.now()) / 1000));
+    $('#banLeft').textContent = [Math.floor(s / 3600), Math.floor(s % 3600 / 60), s % 60].map(x => String(x).padStart(2, '0')).join(':');
+    if (s <= 0) { clearInterval(banT); show('home'); }
+  };
+  tick(); banT = setInterval(tick, 1000);
+}
 
 const chk = $('#ageChk');
 chk.checked = !!store.get('age18', false);
 const paintStart = () => $('#startBtn').classList.toggle('off', !chk.checked);
 chk.onchange = () => { store.set('age18', chk.checked); paintStart(); };
 paintStart();
-$('#startBtn').onclick = () => {
-  if (!chk.checked) {
-    const a = $('#agree'); a.classList.remove('shake'); void a.offsetWidth; a.classList.add('shake');
-    return toast('Please tick the box to confirm you are 18 or older');
-  }
-  findNew();
-};
-$('#newBtn').onclick = findNew;
-$('#cancelBtn').onclick = () => { wantMatch = false; send({ t: 'cancel' }); show('home'); };
+function ageOK() {
+  if (chk.checked) return true;
+  const a = $('#agree'); a.classList.remove('shake'); void a.offsetWidth; a.classList.add('shake');
+  toast('Please tick the box to confirm you are 18 or older'); return false;
+}
+$('#startBtn').onclick = () => { if (ageOK()) findNew(); };
+$('#groupBtn').onclick = () => { if (ageOK()) joinGroup(); };
+$('#newBtn').onclick = () => lastKind === 'group' ? joinGroup() : findNew();
+$('#cancelBtn').onclick = () => { wantMatch = false; wantGroup = false; send({ t: 'cancel' }); send({ t: 'group_leave' }); show('home'); };
 let skipArmed = false, skipT;
 function disarmSkip() { skipArmed = false; clearTimeout(skipT); const b = $('#skipBtn'); b.textContent = 'Skip'; b.classList.remove('sure'); }
 $('#skipBtn').onclick = () => {
@@ -424,13 +518,17 @@ $('#skipBtn').onclick = () => {
     skipT = setTimeout(disarmSkip, 3000);
   } else { disarmSkip(); findNew(); } // second tap: skip to the next person
 };
-$('#backBtn').onclick = () => inChat ? sheet('leaveSheet', true) : leaveToHome();
+$('#backBtn').onclick = () => inGroup ? leaveToHome() : inChat ? sheet('leaveSheet', true) : leaveToHome();
 $('#leaveYes').onclick = () => { sheet('leaveSheet', false); leaveToHome(); };
 $('#dotsBtn').onclick = () => { if (inChat) sheet('dotsSheet', true); };
 $('#optBlock').onclick = () => { sheet('dotsSheet', false); send({ t: 'block' }); toast('Stranger blocked'); findNew(); };
-$('#optReport').onclick = () => { sheet('dotsSheet', false); sheet('reportSheet', true); };
-$$('#reportSheet [data-r]').forEach(b => b.onclick = () => { sheet('reportSheet', false); send({ t: 'report', reason: b.dataset.r }); toast('Thank you. We will review your report.'); findNew(); });
-$$('[data-close]').forEach(b => b.onclick = () => $$('.sheet').forEach(s => s.classList.remove('on')));
+$('#optReport').onclick = () => { reportTarget = null; sheet('dotsSheet', false); sheet('reportSheet', true); };
+$$('#reportSheet [data-r]').forEach(b => b.onclick = () => {
+  sheet('reportSheet', false);
+  if (reportTarget) { send({ t: 'greport', uid: reportTarget, reason: b.dataset.r }); reportTarget = null; return toast('Thank you. We will review your report.'); }
+  send({ t: 'report', reason: b.dataset.r }); toast('Thank you. We will review your report.'); findNew();
+});
+$$('[data-close]').forEach(b => b.onclick = () => { reportTarget = null; $$('.sheet').forEach(s => s.classList.remove('on')); });
 $$('.sheet').forEach(s => s.addEventListener('click', e => { if (e.target === s) s.classList.remove('on'); }));
 
 function paintMode() { $$('#modeSeg button').forEach(b => b.classList.toggle('sel', b.dataset.m === mode)); }
@@ -440,20 +538,24 @@ paintMode();
 /* ---------- rendering messages ---------- */
 function previewOf(kind, body) { return kind === 'image' ? '📷 Photo' : kind === 'voice' ? '🎤 Voice message' : body.slice(0, 80); }
 
-function addMsg({ id, kind, body, dur, wave, reply, ts }, mine) {
+function addMsg({ id, kind, body, dur, wave, reply, ts, from }, mine) {
   const row = document.createElement('div');
   row.className = 'row ' + (mine ? 'mine' : 'theirs');
   row.dataset.id = id;
   const b = document.createElement('div'); b.className = 'bubble'; row.appendChild(b);
+  if (inGroup && !mine && from) {
+    const sn = document.createElement('div'); sn.className = 'sname'; sn.textContent = from.nick;
+    let h = 0; for (const c of from.nick) h = (h * 31 + c.charCodeAt(0)) % 360; sn.style.setProperty('--h', h); b.appendChild(sn);
+  }
 
   if (reply) {
     const q = document.createElement('div');
     q.className = 'quote' + (reply.mine === mine ? '' : ' t');
     // reply.mine is from the sender's point of view
-    const fromMe = mine ? reply.mine : !reply.mine;
+    const fromMe = inGroup ? (reply.nick === myNick) : (mine ? reply.mine : !reply.mine);
     q.className = 'quote' + (fromMe ? '' : ' t');
     q.innerHTML = '<b></b><span></span>';
-    q.firstChild.textContent = fromMe ? 'You' : 'Stranger';
+    q.firstChild.textContent = fromMe ? 'You' : (inGroup ? (reply.nick || 'Guest') : 'Stranger');
     q.lastChild.textContent = reply.preview;
     q.onclick = () => jumpTo(reply.id);
     b.appendChild(q);
@@ -477,7 +579,7 @@ function addMsg({ id, kind, body, dur, wave, reply, ts }, mine) {
   const box = $('#msgs');
   const near = box.scrollHeight - box.scrollTop - box.clientHeight < 160;
   box.insertBefore(row, $('#typing'));
-  msgs.set(id, { el: row, kind, preview: previewOf(kind, body), mine, me: '', them: '' });
+  msgs.set(id, { el: row, kind, preview: previewOf(kind, body), mine, nick: mine ? myNick : (from ? from.nick : ''), uid: from ? from.uid : null, reacts: new Map() });
   bindGestures(row, id);
   if (near || mine) box.scrollTop = box.scrollHeight;
 }
@@ -519,25 +621,37 @@ function jumpTo(id) {
   r.el.classList.remove('flash'); void r.el.offsetWidth; r.el.classList.add('flash');
 }
 
+const unseen = new Set();
+function markSeen(id) {
+  if (!document.hidden && $('#chat').classList.contains('on')) send({ t: 'seen', id }); else unseen.add(id);
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || !$('#chat').classList.contains('on')) return;
+  unseen.forEach(id => send({ t: 'seen', id })); unseen.clear();
+});
 function incoming(m) {
-  addMsg(m, false); typingUI(false);
+  addMsg(m, false); typingUI(false); markSeen(m.id);
   if (document.hidden && navigator.vibrate) navigator.vibrate(40);
 }
 let tTimer;
-function typingUI(on) {
-  const t = $('#typing'), box = $('#msgs');
-  t.style.display = on ? 'flex' : 'none';
-  if (inChat) setStatus(on ? 'typing…' : '');
-  if (on) { box.scrollTop = box.scrollHeight; clearTimeout(tTimer); tTimer = setTimeout(() => typingUI(false), 4000); }
+function typingUI(on, kind, nick) {
+  const t = $('#typing'), box = $('#msgs'), voice = kind === 'voice';
+  t.style.display = on && !voice ? 'flex' : 'none';
+  if (inChat) setStatus(on ? ((inGroup && nick ? nick + ' is ' : '') + (voice ? '🎙️ recording audio…' : 'typing…')) : '');
+  if (on) {
+    if (!voice && box.scrollHeight - box.scrollTop - box.clientHeight < 160) box.scrollTop = box.scrollHeight;
+    clearTimeout(tTimer); tTimer = setTimeout(() => typingUI(false), 4000);
+  }
 }
 
 /* ---------- reactions ---------- */
 function setReact(id, who, emoji) {
   const r = msgs.get(id); if (!r) return;
-  r[who] = emoji;
-  const set = [...new Set([r.me, r.them].filter(Boolean))];
-  r.el.querySelector('.reacts').textContent = set.join(' ');
-  r.el.classList.toggle('has-r', set.length > 0);
+  if (emoji) r.reacts.set(who, emoji); else r.reacts.delete(who);
+  const counts = new Map();
+  for (const e of r.reacts.values()) counts.set(e, (counts.get(e) || 0) + 1);
+  r.el.querySelector('.reacts').textContent = [...counts].map(([e, c]) => c > 1 ? e + c : e).join(' ');
+  r.el.classList.toggle('has-r', counts.size > 0);
 }
 
 /* ---------- menu: reactions + reply ---------- */
@@ -545,9 +659,10 @@ let menuId = null;
 const emo = $('#emo');
 EMOJIS.forEach(e => { const b = document.createElement('button'); b.textContent = e; b.onclick = () => {
   const r = msgs.get(menuId); if (!r) return;
-  const next = r.me === e ? '' : e; setReact(menuId, 'me', next); send({ t: 'react', id: menuId, emoji: next }); closeMenu(); }; emo.appendChild(b); });
+  const next = r.reacts.get('me') === e ? '' : e; setReact(menuId, 'me', next); send({ t: 'react', id: menuId, emoji: next }); closeMenu(); }; emo.appendChild(b); });
 function openMenu(id) {
   const r = msgs.get(id); if (!r) return; menuId = id;
+  $('#actReport').style.display = (inGroup && !r.mine && r.uid) ? 'block' : 'none';
   const bub = r.el.querySelector('.bubble').getBoundingClientRect();
   const m = $('#menu'); m.classList.add('on');
   const w = m.offsetWidth, h = m.offsetHeight;
@@ -559,6 +674,7 @@ function closeMenu() { $('#menu').classList.remove('on'); menuId = null; }
 document.addEventListener('pointerdown', e => { if (!e.target.closest('#menu') && !e.target.closest('.more')) closeMenu(); });
 $('#msgs').addEventListener('scroll', closeMenu);
 $('#actReply').onclick = () => { const id = menuId; closeMenu(); setReply(id); };
+$('#actReport').onclick = () => { const r = msgs.get(menuId); closeMenu(); if (!r || r.mine || !r.uid) return; reportTarget = r.uid; sheet('reportSheet', true); };
 
 function bindGestures(row, id) {
   row.querySelector('.more').onclick = e => { e.stopPropagation(); openMenu(id); };
@@ -588,10 +704,10 @@ function setReply(id) {
   const bar = $('#replybar');
   if (!id || !msgs.get(id)) { replyTo = null; bar.classList.remove('on'); return; }
   const r = msgs.get(id);
-  replyTo = { id, preview: r.preview, mine: r.mine };
+  replyTo = { id, preview: r.preview, mine: r.mine, nick: r.nick };
   const q = $('#replyQ');
   q.innerHTML = '<div style="min-width:0"><b></b><span></span></div><button class="x" aria-label="Cancel reply">✕</button>';
-  q.querySelector('b').textContent = r.mine ? 'You' : 'Stranger';
+  q.querySelector('b').textContent = r.mine ? 'You' : (inGroup ? r.nick : 'Stranger');
   q.querySelector('span').textContent = r.preview;
   q.querySelector('.x').onclick = () => setReply(null);
   q.className = 'quote' + (r.mine ? '' : ' t');
@@ -600,10 +716,18 @@ function setReply(id) {
 
 /* ---------- sending text ---------- */
 const inp = $('#inp');
-function grow() { inp.style.height = 'auto'; inp.style.height = Math.min(inp.scrollHeight, 110) + 'px'; }
+function grow() { inp.style.height = 'auto'; const h = inp.scrollHeight; inp.style.height = h ? Math.min(h, 110) + 'px' : ''; }
 function toggleSend() { $('#sendBtn').innerHTML = inp.value.trim() ? ICON_SEND : ICON_MIC; }
 let lastTyping = 0, stopT;
+inp.addEventListener('paste', e => {
+  const t = (e.clipboardData || window.clipboardData).getData('text') || '';
+  if (!hasLink(t)) return;
+  e.preventDefault(); linkWarn();
+  const clean = stripLinks(t);
+  if (clean) { inp.setRangeText(clean, inp.selectionStart, inp.selectionEnd, 'end'); inp.dispatchEvent(new Event('input')); }
+});
 inp.addEventListener('input', () => {
+  if (hasLink(inp.value)) { inp.value = stripLinks(inp.value); linkWarn(); }
   grow(); toggleSend();
   const n = Date.now();
   if (n - lastTyping > 2500) { send({ t: 'typing', on: true }); lastTyping = n; }
@@ -612,11 +736,12 @@ inp.addEventListener('input', () => {
 inp.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && innerWidth > 700) { e.preventDefault(); sendText(); } });
 function deliver(kind, body, dur, wave) {
   if (!inChat) return;
+  if (kind === 'text') { body = stripLinks(body); if (!body.trim()) return; }
   const id = mid();
   const m = { id, kind, body, dur: dur || 0, wave: wave || null, reply: replyTo, ts: Date.now() };
   send({ t: 'msg', id, kind, body, dur: dur || 0, wave: wave || null, reply: replyTo });
   addMsg(m, true); setReply(null);
-  if (DEMO) { setTimeout(() => handle({ t: 'ack', id }), 450); demoReply(kind, id); }
+  if (DEMO) { setTimeout(() => handle({ t: 'ack', id }), 450); setTimeout(() => handle({ t: 'seen', id }), 1300); demoReply(kind, id); }
 }
 function sendText() {
   const v = inp.value.trim(); if (!v) return;
@@ -670,7 +795,7 @@ $('#viewer').onclick = () => $('#viewer').classList.remove('on');
 
 /* ---------- voice messages: unlimited ---------- */
 const PAUSE_ICON = '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="5.5" y="3.5" width="5" height="17" rx="1.6"/><rect x="13.5" y="3.5" width="5" height="17" rx="1.6"/></svg>';
-let actx, an, anBuf, sampTimer, samples = [];
+let actx, an, anBuf, sampTimer, recPing, samples = [];
 let rec, chunks = [], recStream, recStart = 0, recTimer, recCancelled = false, recPaused = false, pausedAt = 0, pausedTotal = 0, recDur = 0;
 function elapsed() { if (!recStart) return 0; const now = Date.now(); return Math.max(0, (now - recStart - pausedTotal - (recPaused ? now - pausedAt : 0)) / 1000); }
 function makeWave(sm) {
@@ -735,12 +860,13 @@ async function startRec() {
     samples.push(v); drawLive();
   }, 80);
   rec.start(); recStart = Date.now();
+  send({ t: 'typing', on: true, kind: 'voice' }); clearInterval(recPing); recPing = setInterval(() => send({ t: 'typing', on: true, kind: 'voice' }), 2000);
   $('#recTm').textContent = '0:00'; setPauseUI(false); showRecPanel(true);
   recTimer = setInterval(() => { const s = elapsed(); $('#recTm').textContent = fmt(s); if (s >= 180) stopRec(false); }, 200);
 }
 function stopRec(cancel) {
   clearInterval(recTimer);
-  if (rec && rec.state !== 'inactive') { recDur = elapsed(); recCancelled = cancel; recPaused = false; rec.stop(); }
+  if (rec && rec.state !== 'inactive') { recDur = elapsed(); recCancelled = cancel; recPaused = false; rec.stop(); clearInterval(recPing); send({ t: 'typing', on: false, kind: 'voice' }); }
   showRecPanel(false); toggleSend();
 }
 $('#recCancel').onclick = () => stopRec(true);
@@ -784,6 +910,7 @@ setTheme(store.get('theme', matchMedia('(prefers-color-scheme: dark)').matches ?
 
 /* ---------- start ---------- */
 document.addEventListener('visibilitychange', () => { if (!document.hidden && ws && ws.readyState > 1) connect(); });
+if (window.visualViewport) visualViewport.addEventListener('resize', () => { if ($('#chat').classList.contains('on')) { const b = $('#msgs'); b.scrollTop = b.scrollHeight; } });
 connect();
 })();
 </script>
