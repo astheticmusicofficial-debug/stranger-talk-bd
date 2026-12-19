@@ -18,3 +18,12 @@ DEMO MODE (to test alone, no second tab needed)
 Open  http://localhost:3000/?demo=1
 A simulated stranger replies, reacts, shows the "weak signal" moment, and leaves after a few messages.
 The online number is fake ONLY in demo mode. The real site (without ?demo=1) shows the real online count.
+
+NEW IN THIS VERSION
+- Adda group chat (up to 20 per room), report + 24 hour ban (more than 5 different reporters), link blocking,
+  "recording audio" indicator, FAQ + About section for Google, phone layout fix.
+- Demo mode (?demo=1) now works ONLY on localhost, so it cannot show fake data on your public site.
+
+UPDATING YOUR LIVE SITE
+Upload the new files to the same GitHub repository (replace server.js, package.json and the public folder).
+Render updates the website by itself in 2-3 minutes.
