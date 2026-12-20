@@ -1,29 +1,54 @@
-STRANGER TALK BD - Random stranger chat (WhatsApp style)
+STRANGER TALK BD - v3.3
 
-RUN ON YOUR COMPUTER (to test)
-1. Install Node.js (nodejs.org, the LTS button).
-2. Open this folder in a terminal and run:
-     npm install
-     npm start
-3. Open http://localhost:3000 in two browser tabs. Press "Start chatting" in both. They match each other.
+FILES
+  server.js            the chat server (rules, limits, bans, groups)
+  package.json / package-lock.json
+  public/              the website (index.html, style.css, app.js, terms.html, privacy.html)
+  public/vendor/       the adult-photo checker (runs inside the visitor's browser). Upload this folder too (about 7 MB).
+  nginx.conf, ecosystem.config.js   only for Oracle Cloud (see below)
 
-PUT IT ONLINE (easy way: Render.com or Railway.app)
-1. Upload this folder to a GitHub repository.
-2. On Render: New > Web Service > choose the repo.
-   Build command: npm install     Start command: npm start
-3. Connect your domain in the service settings. HTTPS works automatically.
-(Any VPS also works: copy the folder, run "npm install", then "npm start" with pm2.)
+RUN ON YOUR OWN COMPUTER
+  npm install
+  npm start
+  open http://localhost:3000     (demo mode: http://localhost:3000/?demo=1 works only on localhost)
 
-DEMO MODE (to test alone, no second tab needed)
-Open  http://localhost:3000/?demo=1
-A simulated stranger replies, reacts, shows the "weak signal" moment, and leaves after a few messages.
-The online number is fake ONLY in demo mode. The real site (without ?demo=1) shows the real online count.
+UPDATE THE LIVE SITE (Render + GitHub)
+  1. On GitHub open your repository, press "Add file" > "Upload files".
+  2. Drag these in: server.js, package.json, package-lock.json, README.txt, nginx.conf, ecosystem.config.js,
+     and the files INSIDE the public folder (index.html, style.css, app.js, terms.html, privacy.html and the vendor folder).
+     Do NOT delete public/google0c7a8a4b64e05d53.html (Google verification). Uploading never deletes it.
+  3. Commit. Render updates itself in 2-3 minutes.
+  4. On Render > Environment, add (optional but recommended):
+       CONTACT_EMAIL     = your real abuse/legal email (shown on the site, Terms and Privacy)
+       MAX_ACTIVE_USERS  = 350   (Render Free)
+       ALLOWED_ORIGINS   = only needed if you also want to test on the xxx.onrender.com address
+                           (default allows strangertalkbd.online and www.strangertalkbd.online)
 
-NEW IN THIS VERSION
-- Adda group chat (up to 20 per room), report + 24 hour ban (more than 5 different reporters), link blocking,
-  "recording audio" indicator, FAQ + About section for Google, phone layout fix.
-- Demo mode (?demo=1) now works ONLY on localhost, so it cannot show fake data on your public site.
+ENVIRONMENT SETTINGS (all optional)
+  MAX_ACTIVE_USERS (350)   people connected at once. Visitors above this wait quietly on "Looking for a stranger..."
+  MEM_LIMIT_MB (512)       RAM of your server. New visitors wait when 80% is used.
+  MAX_CONN_PER_IP (30)     connections per IP. Mobile networks share IPs, so do not set this to 2 or 3.
+  MAX_HANDSHAKES_PER_MIN (60)
+  BAN_BY_IP (off)          set to 1 to ALSO ban the IP address. Risky on mobile data (see notes).
+  CONTACT_EMAIL, ALLOWED_ORIGINS
 
-UPDATING YOUR LIVE SITE
-Upload the new files to the same GitHub repository (replace server.js, package.json and the public folder).
-Render updates the website by itself in 2-3 minutes.
+ORACLE CLOUD ALWAYS FREE (when you outgrow Render Free)
+  - Ubuntu ARM VM. Install Node 18+, nginx and pm2 (npm i -g pm2).
+  - ulimit -n 65535   (add "* soft nofile 65535" and "* hard nofile 65535" to /etc/security/limits.conf, then log in again)
+  - copy this folder, run npm install, then: pm2 start ecosystem.config.js && pm2 save && pm2 startup
+  - copy nginx.conf to /etc/nginx/nginx.conf (check domain names inside), then: sudo nginx -t && sudo systemctl reload nginx
+  - Cloudflare Free: Proxy ON (orange cloud), WebSockets ON, SSL mode Full, Always Use HTTPS ON.
+  - Run ONE copy of the app only (chat state is in memory).
+
+NEW IN v3.3
+  badwords.json        the blocked-word list (Bangla, Banglish, English, Hindi). Edit it any time, restart the server (it also reloads itself within 1 minute).
+  public/sounds/       the 5 meme sounds for Adda (kept as you gave them, about 325 KB in total)
+  admin/               the hidden owner panel files. They are NOT inside the public folder.
+
+HIDDEN OWNER PANEL (off until you set BOTH variables on Render > Environment)
+  ADMIN_PATH      = a secret address that only you know, for example /panel-x7k29q   (8+ characters, starts with /)
+  ADMIN_PASSWORD  = a long password (8+ characters)
+  Then open  https://strangertalkbd.online/panel-x7k29q  on your phone.
+  The panel is not linked anywhere, not in robots.txt or sitemap.xml, and sends X-Robots-Tag: noindex, nofollow.
+  5 wrong passwords lock that IP for 15 minutes. Nothing about it is stored in GitHub (only these two variables on Render).
+  It shows real numbers only: online, Adda, active chats, visits, chats started, bans, reports, and an Unban button.

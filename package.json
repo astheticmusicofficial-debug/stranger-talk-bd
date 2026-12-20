@@ -1,9 +1,15 @@
 {
   "name": "stranger-talk-bd",
-  "version": "1.0.0",
-  "description": "Stranger Talk BD - talk to one random stranger. WhatsApp-style anonymous chat.",
+  "version": "3.0.0",
+  "description": "Stranger Talk BD - anonymous random chat (v3: safety rules, Adda group chat, limits)",
   "main": "server.js",
-  "scripts": { "start": "node server.js" },
-  "engines": { "node": ">=18" },
-  "dependencies": { "ws": "^8.18.0" }
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
 }

@@ -1,0 +1,48 @@
+(() => {
+  'use strict';
+  const $ = s => document.querySelector(s);
+  const base = location.pathname.replace(/\/+$/, '');
+  const hdr = { 'Content-Type': 'application/json', 'X-Admin': '1' };
+  let timer = null;
+  const fmtLeft = ms => { const s = Math.max(0, Math.round(ms / 1000)); return Math.floor(s / 3600) + 'h ' + String(Math.floor(s % 3600 / 60)).padStart(2, '0') + 'm'; };
+  const clock = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const cell = (tr, text) => { const td = document.createElement('td'); td.textContent = text; tr.appendChild(td); return td; };
+
+  async function api(path, body) {
+    const r = await fetch(base + path, { method: body ? 'POST' : 'GET', headers: hdr, body: body ? JSON.stringify(body) : undefined, cache: 'no-store' });
+    if (r.status === 401) { showLogin(); throw new Error('auth'); }
+    return r.json().catch(() => ({}));
+  }
+  function showLogin() { clearInterval(timer); $('#login').style.display = ''; $('#dash').style.display = 'none'; $('#out').style.display = 'none'; }
+  function showDash() { $('#login').style.display = 'none'; $('#dash').style.display = 'block'; $('#out').style.display = ''; refresh(); clearInterval(timer); timer = setInterval(refresh, 5000); }
+
+  async function refresh() {
+    let d; try { d = await api('/api/stats'); } catch { return; }
+    $('#s_online').textContent = d.realOnline; $('#s_adda').textContent = d.adda; $('#s_chats').textContent = d.chats1on1; $('#s_bans').textContent = d.activeBans;
+    $('#s_conn_t').textContent = d.connections.today; $('#s_conn_b').textContent = d.connections.boot;
+    $('#s_ch_t').textContent = d.chatsStarted.today; $('#s_ch_b').textContent = d.chatsStarted.boot;
+    $('#s_meta').textContent = 'Reports today: ' + d.reportsToday + ' · Server running for ' + Math.round(d.uptimeMin) + ' min · numbers are in memory and reset when the server restarts';
+    const tb = $('#banRows'); tb.textContent = '';
+    d.bans.forEach(b => {
+      const tr = document.createElement('tr'); cell(tr, b.id); cell(tr, b.reason); cell(tr, fmtLeft(b.until - Date.now()));
+      const td = document.createElement('td'); const bt = document.createElement('button'); bt.className = 'd'; bt.textContent = 'Unban';
+      bt.onclick = async () => { bt.disabled = true; await api('/api/unban', { id: b.id }); refresh(); };
+      td.appendChild(bt); tr.appendChild(td); tb.appendChild(tr);
+    });
+    $('#noBans').style.display = d.bans.length ? 'none' : '';
+    const lb = $('#logRows'); lb.textContent = '';
+    d.log.forEach(e => { const tr = document.createElement('tr'); cell(tr, clock(e.at)); cell(tr, e.kind); cell(tr, e.reason + (e.id ? ' · ' + e.id : '')); lb.appendChild(tr); });
+  }
+
+  async function login() {
+    $('#err').textContent = '';
+    const r = await fetch(base + '/login', { method: 'POST', headers: hdr, body: JSON.stringify({ password: $('#pw').value }), cache: 'no-store' });
+    if (r.ok) { $('#pw').value = ''; showDash(); }
+    else if (r.status === 429) $('#err').textContent = 'Too many attempts. Wait 15 minutes.';
+    else $('#err').textContent = 'Wrong password';
+  }
+  $('#go').onclick = login;
+  $('#pw').addEventListener('keydown', e => { if (e.key === 'Enter') login(); });
+  $('#out').onclick = async () => { await fetch(base + '/logout', { method: 'POST', headers: hdr }); showLogin(); };
+  fetch(base + '/api/stats', { headers: hdr, cache: 'no-store' }).then(r => { if (r.ok) showDash(); });
+})();
