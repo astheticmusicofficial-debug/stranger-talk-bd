@@ -52,3 +52,9 @@ HIDDEN OWNER PANEL (off until you set BOTH variables on Render > Environment)
   The panel is not linked anywhere, not in robots.txt or sitemap.xml, and sends X-Robots-Tag: noindex, nofollow.
   5 wrong passwords lock that IP for 15 minutes. Nothing about it is stored in GitHub (only these two variables on Render).
   It shows real numbers only: online, Adda, active chats, visits, chats started, bans, reports, and an Unban button.
+
+NEW IN v3.4
+  Slim game card (4 games: Truth & Dare, Would You Rather, This or That, Never Have I Ever), Watch Together (YouTube Movie Room for 2),
+  instant online counter below 200 people, admin panel address works with or without the last slash.
+  Note: the Referrer-Policy is now strict-origin-when-cross-origin (YouTube players need to see your site name) and the security policy allows YouTube.
+  Upload these changed files: server.js, public/index.html, public/style.css, public/app.js, public/terms.html, public/privacy.html, README.txt

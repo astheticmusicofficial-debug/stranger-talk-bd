@@ -133,10 +133,10 @@ const memOk = () => process.memoryUsage().rss < MEM_LIMIT_MB * 0.8 * 1048576;
 function secHeaders(origin) {
   const wsOrigin = origin.replace(/^http/, 'ws');
   const h = {
-    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: data:; font-src 'self'; connect-src 'self' " + wsOrigin + "; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+    'Content-Security-Policy': "default-src 'self'; script-src 'self' https://www.youtube.com https://s.ytimg.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://i.ytimg.com; frame-src https://www.youtube.com https://www.youtube-nocookie.com; media-src 'self' blob: data:; font-src 'self'; connect-src 'self' " + wsOrigin + "; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
-    'Referrer-Policy': 'no-referrer',
+    'Referrer-Policy': 'strict-origin-when-cross-origin', // YouTube players refuse to play when no referrer is sent
     'Permissions-Policy': 'microphone=(self), camera=(), geolocation=()',
     'Cross-Origin-Opener-Policy': 'same-origin'
   };
@@ -167,12 +167,10 @@ function simple(res, origin, code, text) {
 }
 
 let statsCache = { at: 0, body: { online: 0, adda: 0 } };
+function addaCount() { let adda = 0; for (const r of rooms.values()) adda += r.members.size; return adda; }
 function stats() {
   const now = Date.now();
-  if (now - statsCache.at > 5000) {
-    let adda = 0; for (const r of rooms.values()) adda += r.members.size;
-    statsCache = { at: now, body: { online: wss.clients.size, adda } };
-  }
+  if (now - statsCache.at > 1000) statsCache = { at: now, body: { online: wss.clients.size, adda: addaCount() } };
   return statsCache.body;
 }
 
@@ -214,7 +212,7 @@ const server = http.createServer((req, res) => {
 });
 
 /* ====================== realtime ====================== */
-const queues = { bd: [], global: [] };
+const queues = { bd: [], global: [], movie: [] };
 const rooms = new Map();          // Adda rooms: id -> { id, members:Set, history:[] }
 const bans = new Map();           // device token -> ban end time
 const ipBans = new Map();         // ip -> ban end time (only used when BAN_BY_IP=1)
@@ -264,6 +262,7 @@ function handleAdmin(req, res, origin, url) {
   if (!ADMIN_ON) return false;
   const base = ADMIN_PATH.replace(/\/+$/, '');
   if (url !== base && !url.startsWith(base + '/')) return false;
+  if (url === base && (req.method === 'GET' || req.method === 'HEAD')) { res.writeHead(302, adminHead(origin, 'text/plain', { Location: base + '/' })); res.end(); return true; } // so a.js and login work with or without the last slash
   const sub = url.slice(base.length) || '/';
   const ip = clientIp(req), secure = origin.startsWith('https://');
   const isPost = req.method === 'POST', ajax = req.headers['x-admin'] === '1';
@@ -328,6 +327,13 @@ const wss = new WebSocketServer({
   }
 });
 
+const INSTANT_BELOW = 200;   // under 200 people: counters update right away. From 200: only the 10-second batch (stays light for thousands).
+let bcTimer = null;
+function broadcastOnline() { const body = JSON.stringify({ t: 'online', n: wss.clients.size, g: addaCount() }); wss.clients.forEach(c => { if (c.readyState === 1) c.send(body); }); }
+function scheduleOnline() { // joins and leaves are combined into one message every 0.4-0.8 seconds
+  if (wss.clients.size >= INSTANT_BELOW || bcTimer) return;
+  bcTimer = setTimeout(() => { bcTimer = null; broadcastOnline(); }, 400 + Math.random() * 400);
+}
 const send = (c, o) => { if (c && c.readyState === 1) c.send(JSON.stringify(o)); };
 const isBanned = (c) => { const n = Date.now(); return (bans.get(c.tok) || 0) > n || (BAN_BY_IP && (ipBans.get(c.ip) || 0) > n); };
 const banUntil = (c) => Math.max(bans.get(c.tok) || 0, BAN_BY_IP ? (ipBans.get(c.ip) || 0) : 0);
@@ -350,10 +356,10 @@ function unpair(c, notify = true) {
 const compatible = (a, b) => a !== b && !a.blocked.has(b.id) && !b.blocked.has(a.id)
   && (Date.now() - (a.recent.get(b.id) || 0) > RECENT_MS);
 function pair(a, b) {
-  const info = { t0: Date.now(), n: 0 };   // used for the 30 second / 5 message photo lock and the skip delay
+  const info = { t0: Date.now(), n: 0, kind: a.mode === 'movie' ? 'movie' : 'chat' };   // used for the photo lock, skip delay and the Movie Room
   a.partner = b; b.partner = a; a.pair = info; b.pair = info;
   a.last = null; b.last = null; rollDay(); S.chats++; S.dayChats++;
-  send(a, { t: 'matched' }); send(b, { t: 'matched' });
+  send(a, { t: 'matched', kind: info.kind }); send(b, { t: 'matched', kind: info.kind });
 }
 function tryMatch(c) {
   const q = queues[c.mode];
@@ -385,11 +391,11 @@ function joinGroup(c) {
   send(c, { t: 'joined', room: best.id, nick, uid: c.id, count: best.members.size, max: GROUP_MAX, memeCd: Math.max(0, best.memeUntil - Date.now()) });
   if (best.history.length) send(c, { t: 'history', msgs: best.history }); // last 10 messages so the newcomer understands the chat
   toRoom(best, { t: 'gsys', text: nick + ' joined' }, c);
-  toRoom(best, { t: 'gcount', n: best.members.size });
+  toRoom(best, { t: 'gcount', n: best.members.size }); scheduleOnline();
 }
 function leaveGroup(c) {
   const r = c.room; if (!r) return;
-  c.room = null; r.members.delete(c);
+  c.room = null; r.members.delete(c); scheduleOnline();
   if (r.members.size === 0) rooms.delete(r.id);
   else { toRoom(r, { t: 'gsys', text: c.nick + ' left' }); toRoom(r, { t: 'gcount', n: r.members.size }); }
 }
@@ -458,7 +464,7 @@ wss.on('connection', (ws, req) => {
   rollDay(); S.conn++; S.dayConn++;
   connPerIp.set(ws.ip, (connPerIp.get(ws.ip) || 0) + 1);
   ws.on('pong', () => { ws.isAlive = true; });
-  send(ws, { t: 'online', n: wss.clients.size, g: stats().adda });
+  send(ws, { t: 'online', n: wss.clients.size, g: addaCount() }); scheduleOnline(); // the new person sees the exact number, including themselves
 
   ws.on('message', (raw) => {
     const now = Date.now();
@@ -484,7 +490,7 @@ wss.on('connection', (ws, req) => {
           if (isBanned(ws)) return send(ws, { t: 'banned', until: banUntil(ws) });
           if (ws.pair && now - ws.pair.t0 < SKIP_DELAY_MS) return; // Next works only after a short delay
           leaveAll(ws);
-          ws.mode = m.mode === 'global' ? 'global' : 'bd';
+          ws.mode = m.mode === 'movie' ? 'movie' : (m.mode === 'global' ? 'global' : 'bd');
           tryMatch(ws);
           break;
         case 'group_join':
@@ -514,6 +520,7 @@ wss.on('connection', (ws, req) => {
           let body = m.body;
           if (typeof body !== 'string' || typeof id !== 'string' || id.length > 40) return;
           const deny = (reason) => send(ws, { t: 'denied', id, reason });
+          if (!inRoom && ws.pair && ws.pair.kind === 'movie' && kind !== 'text') return deny('movie'); // Movie Room is text only
           let dur = 0;
           if (kind === 'text') {
             if (body.length > TEXT_MAX) return deny('long');
@@ -584,12 +591,27 @@ wss.on('connection', (ws, req) => {
           l.reported = true; addReport({ tok: l.tok, ip: l.ip }, ws.tok, m.reason);
           break;
         }
-        case 'game': { // Truth & Dare: tiny messages passed straight to the partner
-          if (!ws.partner || !ws.pair) return;
-          const a = m.a; if (!['ask', 'accept', 'decline', 'spin', 'close'].includes(a)) return;
+        case 'game': { // 4 mini-games: tiny messages passed straight to the partner
+          if (!ws.partner || !ws.pair || ws.pair.kind === 'movie') return;
+          const a = m.a; if (!['ask', 'accept', 'decline', 'spin', 'q', 'pick', 'close'].includes(a)) return;
           if (a === 'ask' && ws.pair.n < GAME_UNLOCK_MSGS) return;
+          const cl = (v, hi) => Math.max(0, Math.min(hi, v | 0));
           const o = { t: 'game', a };
-          if (a === 'spin') { o.r = m.r === 'D' ? 'D' : 'T'; o.q = Math.max(0, Math.min(99, m.q | 0)); o.s = Math.max(0, Math.min(99, m.s | 0)); }
+          if (a === 'ask') o.g = ['td', 'wyr', 'tot', 'nhie'].includes(m.g) ? m.g : 'td';
+          if (a === 'spin') { o.r = m.r === 'D' ? 'D' : 'T'; o.q = cl(m.q, 199); }
+          if (a === 'q') o.q = Array.isArray(m.q) ? m.q.slice(0, 5).map(n => cl(n, 199)) : cl(m.q, 199);
+          if (a === 'pick') { o.v = m.v === 1 ? 1 : 0; o.r = cl(m.r, 4); }
+          send(ws.partner, o);
+          break;
+        }
+        case 'yt_load':
+        case 'yt_play':
+        case 'yt_pause':
+        case 'yt_seek': { // Movie Room: only the video id and the time are passed on, the video itself never touches our server
+          if (!ws.partner || !ws.pair || ws.pair.kind !== 'movie') return;
+          const o = { t: m.t };
+          if (m.t === 'yt_load') { if (typeof m.v !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(m.v)) return; o.v = m.v; }
+          else { const ts = +m.ts; if (!isFinite(ts) || ts < 0 || ts > 259200) return; if (now - (ws.lastYt || 0) < 120) return; ws.lastYt = now; o.ts = Math.round(ts * 10) / 10; }
           send(ws.partner, o);
           break;
         }
@@ -621,7 +643,7 @@ wss.on('connection', (ws, req) => {
   });
 
   ws.on('close', () => {
-    leaveAll(ws);
+    leaveAll(ws); scheduleOnline();
     const n = (connPerIp.get(ws.ip) || 1) - 1; if (n > 0) connPerIp.set(ws.ip, n); else connPerIp.delete(ws.ip);
   });
   ws.on('error', () => {});
@@ -638,9 +660,8 @@ setInterval(() => {
 }, Math.min(30000, Math.max(500, IDLE_MS / 2)));
 
 // online counters for everybody every 10 seconds (the text is made once, then sent to all)
-setInterval(() => {
-  const body = JSON.stringify({ t: 'online', n: wss.clients.size, g: stats().adda });
-  wss.clients.forEach(c => { if (c.readyState === 1) c.send(body); });
+setInterval(() => { // the 10-second batch: the only broadcast when 200 or more people are online
+  if (wss.clients.size >= INSTANT_BELOW) broadcastOnline();
 }, BROADCAST_MS);
 
 process.on('uncaughtException', (e) => console.error('uncaughtException:', e && e.message));
