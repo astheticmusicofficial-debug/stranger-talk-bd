@@ -11,7 +11,7 @@ let ws, mode = store.get('mode', 'bd'), inChat = false, wantMatch = false;
 let online = 0, shown = 0, replyTo = null, uid = 0;
 let inGroup = false, wantGroup = false, myNick = '', myUid = 0, gcount = 0, lastKind = 'chat', reportTarget = null;
 const GROUP_MAX = 20;
-let groupJoinedAt = 0, lastTextAt = 0, lastVoiceAt = 0, matchAt = 0, exchanged = 0, autoReconnect = true, slotT = null, addaN = 0;
+let findMode = 'bd', inMovie = false, groupJoinedAt = 0, lastTextAt = 0, lastVoiceAt = 0, matchAt = 0, exchanged = 0, autoReconnect = true, slotT = null, addaN = 0;
 let tok = store.get('tok', null);
 if (typeof tok !== 'string' || tok.length < 8) { tok = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : 'd' + Math.random().toString(36).slice(2) + Date.now().toString(36); store.set('tok', tok); }
 
@@ -105,7 +105,7 @@ function connect() {
   if (ws && ws.readyState <= 1) return;
   const sock = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
   ws = sock; let opened = false;
-  sock.onopen = () => { opened = true; clearTimeout(slotT); send({ t: 'hello', tok }); if (wantMatch && !DEMO) send({ t: 'find', mode }); if (wantGroup) send({ t: 'group_join' }); };
+  sock.onopen = () => { opened = true; clearTimeout(slotT); send({ t: 'hello', tok }); if (wantMatch && (!DEMO || findMode === 'movie')) send({ t: 'find', mode: findMode }); if (wantGroup) send({ t: 'group_join' }); };
   sock.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch { return; } handle(m); };
   sock.onclose = () => {
     if (sock !== ws) return;
@@ -129,7 +129,8 @@ function handle(m) {
   switch (m.t) {
     case 'online': if (!DEMO) { online = m.n; addaN = m.g || 0; if (!shown) shown = m.n; paintAdda(); } break;
     case 'waiting': show('search'); break;
-    case 'matched': if (!DEMO) startChat(); break;
+    case 'matched': if (!DEMO || m.kind === 'movie') startChat(m.kind); break;
+    case 'yt_load': case 'yt_play': case 'yt_pause': case 'yt_seek': onYt(m); break;
     case 'banned': showBan(m.until); break;
     case 'joined': startGroup(m); break;
     case 'gcount': gcount = m.n; break;
@@ -162,24 +163,28 @@ function showHistory(list) {
   list.forEach(h => addMsg({ id: 'h' + h.id, kind: 'text', body: String(h.body), ts: h.ts, from: h.from, reply: null }, false));
 }
 function resetGroupView() { $$('#msgs .row').forEach(e => removeMsg(e.dataset.id)); sysChip('🌅 Daily reset at 12:00 PM (Bangladesh time). Adda is fresh!'); }
-const DENY_TXT = { phone: 'Phone numbers are not allowed', link: 'Links are not allowed', slow: 'Please slow down a little', long: 'That is too long', size: 'That file is too big', locked: 'Photos unlock after 30 seconds or 5 messages', limit: 'You can send 1 photo per day', group: 'Photos are not allowed in আড্ডাবাজি', cooldown: 'Wait a few seconds before the next voice note', vlocked: 'Voice unlocks 30 seconds after you join আড্ডাবাজি', profanity: 'Please keep it respectful' };
+const DENY_TXT = { movie: 'Movie Room is text only', phone: 'Phone numbers are not allowed', link: 'Links are not allowed', slow: 'Please slow down a little', long: 'That is too long', size: 'That file is too big', locked: 'Photos unlock after 30 seconds or 5 messages', limit: 'You can send 1 photo per day', group: 'Photos are not allowed in আড্ডাবাজি', cooldown: 'Wait a few seconds before the next voice note', vlocked: 'Voice unlocks 30 seconds after you join আড্ডাবাজি', profanity: 'Please keep it respectful' };
 function handleDenied(m) {
   removeMsg(m.id);
   if (m.reason === 'profanity') return toast('Please keep it respectful. Warning ' + (m.strikes || 1) + ' of 3. At 3 you are banned for 24 hours.', 4500);
   toast(DENY_TXT[m.reason] || 'Message not sent');
 }
 function exitGroupUI() { inGroup = false; $('#chat').classList.remove('group'); $('#whoName').textContent = 'Stranger'; $('#memeBtn').hidden = true; $('#muteBtn').hidden = true; closeTray(); }
-function findNew() {
-  wantMatch = true; wantGroup = false; inChat = false; demoN = 0; lastKind = 'chat'; exitGroupUI();
-  $('#searchTitle').textContent = 'Looking for a stranger…';
-  if (!DEMO) { ensureSocket(); send({ t: 'find', mode }); }
+function findNew(kind) {
+  const k = kind || (lastKind === 'movie' ? 'movie' : 'chat'); // skip / find new keep the same kind of room
+  wantMatch = true; wantGroup = false; inChat = false; demoN = 0; lastKind = k; findMode = k === 'movie' ? 'movie' : mode; exitGroupUI(); exitMovieUI();
+  $('#searchTitle').textContent = k === 'movie' ? 'Finding a movie buddy…' : 'Looking for a stranger…';
+  if (!DEMO || k === 'movie') { ensureSocket(); send({ t: 'find', mode: findMode }); }
   show('search');
-  if (DEMO) setTimeout(() => { if (wantMatch && !inChat) startChat(); }, 1500 + Math.random() * 1000);
+  if (DEMO && k !== 'movie') setTimeout(() => { if (wantMatch && !inChat) startChat(); }, 1500 + Math.random() * 1000);
 }
-function startChat() {
-  unseen.clear(); matchAt = Date.now(); exchanged = 0; gameReset();
-  inChat = true; disarmSkip(); exitGroupUI(); lastKind = 'chat';
-  $('#warnChip').textContent = '🔒 You are chatting with a real stranger. Chats are temporary and deleted when you leave. Never share money, OTPs or passwords.';
+function startChat(kind) {
+  unseen.clear(); matchAt = Date.now(); exchanged = 0; gameReset(); gameInit();
+  inChat = true; disarmSkip(); exitGroupUI();
+  inMovie = kind === 'movie'; lastKind = inMovie ? 'movie' : 'chat';
+  $('#chat').classList.toggle('movie', inMovie);
+  if (inMovie) enterMovieUI(); else exitMovieUI();
+  $('#warnChip').textContent = inMovie ? '🎬 Movie Room for two. Paste a YouTube link above and press Play. Text chat only. Never share money, OTPs or passwords.' : '🔒 You are chatting with a real stranger. Chats are temporary and deleted when you leave. Never share money, OTPs or passwords.';
   $$('#msgs .row, #msgs .chip:not(:nth-child(-n+2))').forEach(e => e.remove());
   clearMsgs(); setReply(null); typingUI(false);
   $('#gone').classList.remove('on'); $('#inputWrap').style.display = '';
@@ -193,14 +198,15 @@ function partnerGone(text, canReport) {
   inChat = false; disarmSkip(); typingUI(false);
   $('#newBtn').textContent = lastKind === 'group' ? 'Rejoin আড্ডাবাজি' : 'Find a new stranger';
   gameReset(); closeTray();
-  const rb = $('#reportLastBtn'); rb.hidden = !(canReport && lastKind === 'chat'); rb.disabled = false; rb.textContent = '🚩 Report';
+  exitMovieUI();
+  const rb = $('#reportLastBtn'); rb.hidden = !(canReport && (lastKind === 'chat' || lastKind === 'movie')); rb.disabled = false; rb.textContent = '🚩 Report';
   paintAdda();
   setStatus('left the chat');
   $('#goneTxt').textContent = text;
   $('#gone').classList.add('on'); $('#inputWrap').style.display = 'none';
   stopRec(true); closeMenu();
 }
-function leaveToHome() { wantMatch = false; wantGroup = false; inChat = false; send({ t: 'leave' }); exitGroupUI(); show('home'); pollStats(); }
+function leaveToHome() { exitMovieUI(); wantMatch = false; wantGroup = false; inChat = false; send({ t: 'leave' }); exitGroupUI(); show('home'); pollStats(); }
 
 /* ---------- Adda (group chat) ---------- */
 function joinGroup() {
@@ -246,7 +252,8 @@ function ageOK() {
   const a = $('#agree'); a.classList.remove('shake'); void a.offsetWidth; a.classList.add('shake');
   toast('Please tick the box to confirm you are 18 or older'); return false;
 }
-$('#startBtn').onclick = () => { if (ageOK()) findNew(); };
+$('#startBtn').onclick = () => { if (ageOK()) findNew('chat'); };
+$('#movieBtn').onclick = () => { if (ageOK()) findNew('movie'); };
 $('#groupBtn').onclick = () => { if (ageOK()) joinGroup(); };
 $('#newBtn').onclick = () => lastKind === 'group' ? joinGroup() : findNew();
 $('#cancelBtn').onclick = () => { wantMatch = false; wantGroup = false; send({ t: 'cancel' }); send({ t: 'group_leave' }); show('home'); };
@@ -479,7 +486,7 @@ function setReply(id) {
 /* ---------- sending text ---------- */
 const inp = $('#inp');
 function grow() { inp.style.height = 'auto'; const h = inp.scrollHeight; inp.style.height = h ? Math.min(h, 110) + 'px' : ''; }
-function toggleSend() { $('#sendBtn').innerHTML = inp.value.trim() ? ICON_SEND : ICON_MIC; }
+function toggleSend() { $('#sendBtn').innerHTML = (inp.value.trim() || inMovie) ? ICON_SEND : ICON_MIC; }
 let lastTyping = 0, stopT;
 inp.addEventListener('paste', e => {
   const t = (e.clipboardData || window.clipboardData).getData('text') || '';
@@ -520,14 +527,14 @@ function sendText() {
 }
 $('#sendBtn').onclick = () => {
   if ($('#bar').classList.contains('recording')) return stopRec(false);
-  if (inp.value.trim()) sendText(); else startRec();
+  if (inp.value.trim()) sendText(); else if (!inMovie) startRec(); // Movie Room is text only
 };
 
 /* ---------- photos: 1 per day, 1-to-1 chat only, locked for 30 seconds / 5 messages, checked on the phone before sending ---------- */
 const DAY = 24 * 3600 * 1000;
 function photosUsed() { const now = Date.now(); const a = store.get('photos', []).filter(t => now - t < DAY); store.set('photos', a); return a; }
 function photoState() {
-  if (inGroup) return 'group';
+  if (inGroup || inMovie) return 'group';
   if (Date.now() - matchAt < LIM.unlockMs && exchanged < LIM.unlockMsgs) return 'locked';
   if (photosUsed().length >= LIM.photoPerDay) return 'limit';
   return 'ok';
@@ -724,74 +731,312 @@ setInterval(() => { const lock = inGroup && Date.now() - groupJoinedAt < 30000; 
 $('#addaHint').onclick = joinGroup; $('#addaHint2').onclick = joinGroup;
 $('#reportLastBtn').onclick = () => { reportTarget = 'last'; sheet('reportSheet', true); };
 
-/* ---------- Truth & Dare (1-on-1): appears after 10 messages, both people must say yes ---------- */
-const TRUTHS = [
-  'Tomar life er sob theke funny moment ta ki?', 'Last kon jinis niye tumi hashte hashte pagol hoyechile?', 'Tumi ki kokhono kono bhul kore onek lojja peyecho? Ki oita?',
-  'Tomar favourite song ta ki, ar keno?', 'What is the weirdest food you have ever eaten?', 'Tomar sob theke boro bhoy ta ki?',
-  'Tumi ki kokhono ghumer moddhe kotha bolecho? Ki bolechile?', 'If you could travel anywhere right now, where would you go?', 'Tomar childhood er favourite cartoon ta ki chilo?',
-  'Konta beshi bhalo lage: bristi na roddur? Keno?', 'What is one habit of yours that annoys other people?', 'Tomar kono secret talent ase? Ki oita?',
-  'Jibone sob theke bhalo advice ta ki pecheho?', 'Konta tomar guilty pleasure (movie, song ba food)?', 'What was your most embarrassing school moment?',
-  'Tumi jodi ekdin invisible hote paro, ki korbe?', 'Tomar dream job ta ki?', 'Last kon choto lie ta bolechile?', 'Tumi ki morning person na night person? Keno?', 'Tomar sob theke pochondo khabar ta ki?'
+/* ---------- 4 mini-games (1-on-1). They run in the browser; only tiny messages are sent ---------- */
+const GAMES = {
+  td: { ico: '🎲', name: 'Truth & Dare' }, wyr: { ico: '🤔', name: 'Would You Rather' },
+  tot: { ico: '⚡', name: 'This or That' }, nhie: { ico: '😅', name: 'Never Have I Ever' }
+};
+const GKEYS = Object.keys(GAMES);
+const TD_T = [
+  'Tomar life er sob theke funny moment ta ki?', 'Last kon jinis niye hashte hashte pagol hoyechile?', 'Kono bhul kore sob theke beshi lojja peyecho? Ki oita?',
+  'Tomar favourite gaan ta ki, ar keno?', 'Sob theke ojanu khabar ta ki khayecho?', 'Tomar sob theke boro bhoy ta ki?',
+  'Ghumer moddhe kokhono kotha bolecho? Ki bolechile?', 'Ekhon jekhane khushi sekhane jete parle kothay jabe?', 'Childhood er favourite cartoon ta ki chilo?',
+  'Bristi na roddur, kon ta beshi bhalo lage? Keno?', 'Tomar kon obhyas ta onno der birokto kore?', 'Tomar kono secret talent ase? Ki oita?',
+  'Jibone paowa sob theke bhalo advice ta ki?', 'Tomar guilty pleasure ta ki (movie, gaan ba khabar)?', 'School er sob theke embarrassing moment ta ki chilo?',
+  'Ek din invisible hole ki korbe?', 'Tomar dream job ta ki?', 'Last kon choto lie ta bolechile?', 'Tumi morning person na night person? Keno?',
+  'Tomar sob theke pochondo khabar ta ki?', 'Kon movie ta tumi baar baar dekhte paro?', 'Tomar sob theke boro rag er karon ta ki?',
+  'Bondhu der moddhe tumi kon type er? Funny na serious?', 'Last kobe tumi mon khule kendechile?', 'Phone e sob theke beshi use kora app ta ki?',
+  'Nijer moddhe ekta jinis bodlate chaile ki bodlabe?', 'Kauke surprise gift diye khushi korecho? Ki dile?', 'Tomar sob theke boro swapno ta ki?',
+  'Kon gaan shunle tomar mon bhalo hoye jay?', 'Class ba office e kokhono ghumiye poreco?', 'Tomar favourite cha er dokan ba khabar er jayga kon ta?',
+  'Last kon choto bhalo kaj ta korecho?', 'Tomar nickname ta ki, ar keno oita?', 'Last kon kaj ta tumi dair kore korecho?',
+  'Tomar sob theke priyo festival kon ta?', 'Tomar favourite season kon ta?', 'Ekhono ki shikhte chao?', 'Kon superpower pete chao?',
+  'Bondhu er shathe tomar sob theke bhalo moment ta ki?', 'Kon din ta abar fire pete chao?', 'Raat e beshi shomoy kothay kaatao?',
+  'Mobile na thakle ki korte?', 'Ekta khabar ja dekhlei tomar mon bhalo hoy?', 'Kokhono onek lucky kichu peyecho? Ki?',
+  'Kon jinis kinbe na bhebeo kinecho?', 'Tomar life er sob theke boro goal ki?', 'Kon jaygay bohudin dhore jete chao?',
+  'Tomar mathay ashe ek rokom pagla idea ki?', 'Aaj tomar din ta kemon gelo? Ek line e bolo.', 'Tomar sob theke priyo gaan er shilpi ke?'
 ];
-const DARES = [
-  'Ekta gaaner ek line voice note e gaiya shonao.', 'Eyes closed kore ekta message type koro ar pathao.', 'Describe your day in exactly 5 words.',
-  'Ekta tongue twister voice note e bolo.', 'Make up a 2-line poem about the stranger you are chatting with.', 'Tomar favourite movie dialogue ta type koro.',
-  'Pretend to be a news reporter and give "breaking news" about your day.', 'Tomar naam er ekta funny nickname banao.', 'Voice note e 10 theke 1 porjonto ulta gono koro.',
-  'Ekta animal er moto awaj voice note e dao.', 'Tell the stranger one nice thing about them, based on this chat.', 'Draw a smiley face using only letters and symbols.',
-  'Next message ta shudhu Bangla e likho, no English.', 'Ekta riddle bolo, stranger ke guess korte dao.', 'Say "She sells sea shells" 3 times fast in a voice note.',
-  'Describe your room in exactly 3 sentences.', 'Ekta joke bolo. Jodi hashi na ashe, abar bolo.', 'Tomar next 3 ta message e ekta kore emoji dao.', 'Tell the stranger your best tip for a good day.', 'Ekta funny fact bolo jeta tumi jano.'
+const TD_D = [
+  'Ekta gaaner ek line voice note e gaiya shonao.', 'Eyes closed kore ekta message type kore pathao.', 'Describe your day in exactly 5 words.',
+  'Ekta tongue twister voice note e bolo.', 'Stranger er jonno 2 line er ekta poem banao.', 'Tomar favourite movie dialogue ta type koro.',
+  'News reporter hoye tomar din er breaking news dao.', 'Nijer jonno ekta funny nickname banao.', 'Voice note e 10 theke 1 porjonto ulta gono koro.',
+  'Ekta animal er moto awaj voice note e dao.', 'Stranger ke ekta bhalo kotha bolo.', 'Shudhu letters ar symbols diye ekta smiley banao.',
+  'Next message ta shudhu Bangla e likho, no English.', 'Ekta riddle bolo, stranger ke guess korte dao.', '"She sells sea shells" 3 bar druto bolo (voice note e).',
+  'Tomar room ta exactly 3 line e borno koro.', 'Ekta joke bolo. Hashi na ashle abar bolo.', 'Tomar next 3 ta message e ekta kore emoji dao.',
+  'Stranger ke ekta bhalo din er tip dao.', 'Ekta funny fact bolo jeta tumi jano.', '30 sec er moddhe 5 ta fruit er naam likho.',
+  'Tomar naam ta ulta kore likho.', 'Tomar pen er jonno 2 line er ad banao.', 'Stranger er jonno ekta chhoto motivation line bolo.',
+  'Ekta dhadha banao ar stranger ke jiggesh koro.', 'Tomar favourite emoji ta bolo, ar keno bolo.', 'Ekta gaan er naam bolo, stranger guess korbe.',
+  '5 ta Bangla shobdo likho jeta "a" diye shuru.', 'Tomar ekta funny story 3 line e bolo.', 'Tomar mood er upor ekta weather report dao.',
+  'Ekta funny style e "Ki khobor?" voice note e bolo.', 'Tomar ekta unusual hobby er kotha bolo.', 'Ekta cartoon character er moto voice note e kotha bolo.',
+  'Nijer ekta fun fact dao (naam ba thikana chhara).', 'Ekta shundor shobdo bolo ar tar mane bolo.', '20 sec e 3 line er ekta mini golpo banao.',
+  'Ekta khabar er naam bolo jeta ekhon khete chao.', 'Stranger ke ekta chhoto challenge dao.', 'Ekta song er line type koro, stranger guess korbe.',
+  'Tomar sob theke bhalo smile ta describe koro.', 'Ekta ekdom bad joke bolo, stranger rate korbe.', 'Ekta line e bolo: 10 bochor por tumi ki hote chao?',
+  'Ekta bhalo smriti er kotha bolo.', 'Tomar naam niye ekta funny rhyme banao.', 'Ekta line e bolo aaj ki shikhecho.',
+  'Stranger er sathe 3 ta shobdo diye golpo banao.', 'Ekta funny voice e nijer porichoy dao (naam chhara).', 'Ekta khub bhalo jinis er kotha bolo jeta aaj hoyeche.',
+  'Stranger ke ekta quiz question koro.', 'Ekta "ki hobe jodi" question banao.'
 ];
-let game = { phase: 'idle', turn: '' }, askT = null, spinning = false, gameMode = '';
-function updateGameBtn() {
-  const b = $('#gameBtn'), unlocked = inChat && !inGroup && exchanged >= 10;
-  b.hidden = !unlocked; b.classList.toggle('glow', game.phase === 'idle'); b.classList.toggle('ask', game.phase === 'asked');
+const WYR = [
+  ['Ek mash internet charai', 'Ek mash phone charai'], ['Shobsomoy load shedding', 'Shobsomoy slow net'], ['Roj bhat-dal', 'Roj fast food'],
+  ['Bristi te bhijte', 'Gorom e ghamte'], ['Exam er age ghumabo', 'Shara raat poRbo'], ['Shobar kotha shunte pabo', 'Shobai tomar kotha shunbe'],
+  ['Shobsomoy trafik jam', 'Shobsomoy ghamer gondho'], ['Shara jibon cha chara', 'Shara jibon coffee chara'], ['Chhutir din e kaj', 'Kajer din e chhuti'],
+  ['Ek din raja', 'Ek din jadukor'], ['Pakhi hoye uRte', 'Machh hoye shantar kaatte'], ['Roj ekta bhalo gaan shunbo', 'Roj ekta bhalo movie dekhbo'],
+  ['Shobar shathe bhromon', 'Ekai bhromon'], ['Pahar e ghurbo', 'Shomudro te ghurbo'], ['Shobsomoy shotti bolbo', 'Shobsomoy mojar lie bolbo'],
+  ['Phone charge 100% thakbe', 'Net speed shobsomoy fast thakbe'], ['Roj biryani', 'Roj kacchi'], ['Beshi bondhu kom paisha', 'Kom bondhu beshi paisha'],
+  ['Shokale uthte', 'Raat jaga'], ['Boro bari te thakbo', 'Chhoto shundor flat e thakbo'], ['Shara jibon shobuj cha', 'Shara jibon dudh cha'],
+  ['Gaan gaite parbo', 'Chhobi akte parbo'], ['Bhoy nei emon hobo', 'Kono kichu te late hobo na'], ['Ek bochor gram e', 'Ek bochor Dhaka te'],
+  ['Time e travel bhobishyote', 'Time e travel atite'], ['Phone chara ekdin', 'Bondhu chara ekdin'], ['Roj ekta notun jayga dekhbo', 'Roj ekta notun khabar khabo'],
+  ['Shobar shamne gaan gaibo', 'Shobar shamne nachbo'], ['Moja kore kotha bolbo', 'Shundor kore likhbo'], ['Shob bhasha bujhbo', 'Shob gaan gaite parbo']
+];
+const NHIE = [
+  'Kokhono class faki diye ghurte geso?', 'Kokhono raat jege shara raat movie dekhecho?', 'Kokhono bus e ghumiye stop miss koreso?', 'Kokhono nijer chhobi dekhe nijei hashe feleso?',
+  'Kokhono rastay ekai ekai gaan gaiya feleso?', 'Kokhono kauke vul number e call koreso?', 'Kokhono phone charge shesh hoye bipode poreso?', 'Kokhono exam e ekdom kichu mone porenai?',
+  'Kokhono bristi te bhije ghur theke beriye poreso?', 'Kokhono kauke bhul kore onno naam e dakso?', 'Kokhono ghumiye class ba office e late koreso?', 'Kokhono nijer birthday bhule geso?',
+  'Kokhono mobile hariye feleso?', 'Kokhono aynay nijer shathe kotha boleso?', 'Kokhono lift e vul floor e noreso?', 'Kokhono ek raate pura series shesh koreso?',
+  'Kokhono chhotobela kauke bhoy dekhaiso?', 'Kokhono WiFi password bhule geso?', 'Kokhono kono gaan er lyrics vul gaiso?', 'Kokhono cha ba coffee dhale feleso?',
+  'Kokhono train ba bus ek minute er jonno miss koreso?', 'Kokhono shopping e bag bhule eseso?', 'Kokhono ektu lie bole dhora poreso?', 'Kokhono kono prank koreso?',
+  'Kokhono shokale uthei abar ghumiye poreso?', 'Kokhono ekta bhalo kotha bolte giye hashi pheleso?', 'Kokhono nijer handwriting nijei porte parooni?', 'Kokhono phone e shob rat kaatiye feleso?',
+  'Kokhono kono movie dekhe kende feleso?', 'Kokhono class e hashte hashte dhora poreso?'
+];
+const TOT = [
+  ['Cha', 'Coffee'], ['Pahar', 'Shomudro'], ['Raat Jaga', 'Bhor'], ['Kacchi', 'Biryani'], ['Bristi', 'Roddur'], ['Cricket', 'Football'], ['Phuchka', 'Chotpoti'], ['Ghum', 'Gaming'],
+  ['Gaan', 'Movie'], ['Bhat', 'Ruti'], ['Winter', 'Summer'], ['Beach', 'Forest'], ['Dog', 'Cat'], ['Book', 'Movie'], ['Dhaka', 'Gram'], ['Train', 'Bus'], ['Ilish', 'Chicken'],
+  ['Mishti', 'Jhal'], ['Morning', 'Night'], ['Voice', 'Text'], ['Phone', 'Laptop'], ['Rickshaw', 'CNG'], ['Pizza', 'Burger'], ['Aam', 'Lichu'], ['Selfie', 'Group pic'],
+  ['Early', 'Late'], ['Tea', 'Juice'], ['Solo', 'Group'], ['Netflix', 'YouTube'], ['Chips', 'Chocolate'], ['Panjabi', 'Jeans'], ['Ludo', 'Carrom'], ['Boi', 'Podcast'],
+  ['Pahar', 'Nodi'], ['Past', 'Future'], ['Kheer', 'Payesh'], ['Aam', 'Kathal'], ['Sketch', 'Photo'], ['Mountain', 'River'], ['Rain', 'Snow']
+];
+const DECK_LEN = { usedTD: 100, usedWYR: WYR.length, usedNHIE: NHIE.length, usedTOT: TOT.length };
+// a question is never repeated in the same browser session (until the whole deck has been used once)
+const memUsed = {};
+function usedSet(key) { try { return new Set(JSON.parse(sessionStorage.getItem(key) || '[]')); } catch { return memUsed[key] || (memUsed[key] = new Set()); } }
+function saveUsed(key, set) { try { sessionStorage.setItem(key, JSON.stringify([...set])); } catch { memUsed[key] = set; } }
+function markUsed(key, q) { const u = usedSet(key); u.add(q); saveUsed(key, u); }
+function draw(key, lo, hi) {
+  let u = usedSet(key), pool = [];
+  for (let i = lo; i < hi; i++) if (!u.has(i)) pool.push(i);
+  if (!pool.length) { for (let i = lo; i < hi; i++) { u.delete(i); pool.push(i); } saveUsed(key, u); }
+  const q = pool[Math.floor(Math.random() * pool.length)]; markUsed(key, q); return q;
 }
-function gameReset() { clearTimeout(askT); game = { phase: 'idle', turn: '' }; spinning = false; $('#gamePanel').hidden = true; $('#gameRes').textContent = ''; sheet('gameSheet', false); updateGameBtn(); }
-function renderTurn() { $('#gameTurn').textContent = game.turn === 'me' ? 'Your turn: tap Spin' : "Stranger's turn…"; $('#spinBtn').disabled = game.turn !== 'me' || spinning; }
-function startPlay(first) { clearTimeout(askT); game.phase = 'play'; game.turn = first; $('#gamePanel').hidden = false; $('#gameRes').textContent = ''; renderTurn(); updateGameBtn(); }
+const tdText = q => q < 50 ? TD_T[q] : TD_D[q - 50];
+const KEY = { wyr: 'usedWYR', nhie: 'usedNHIE', tot: 'usedTOT' };
+
+let game = { phase: 'idle', g: null, starter: false }, gx = {}, offerG = 'td', lastOffered = null, rotateAt = 10;
+let askT = null, gameMode = '', rolling = false, lastQSent = 0;
+const rand = n => Math.floor(Math.random() * n);
+function newOffer(exclude) { const pool = GKEYS.filter(k => k !== exclude); return pool[rand(pool.length)]; }
+function gameInit() { offerG = newOffer(null); lastOffered = null; rotateAt = 10; } // a new stranger = a fresh random game
+function updateGameBtn() {
+  const b = $('#gameBtn'), ok = inChat && !inGroup && !inMovie && (exchanged >= rotateAt || game.phase !== 'idle'); // an invitation from the stranger is always shown
+  b.hidden = !ok; if (!ok) return;
+  b.firstChild.textContent = GAMES[game.phase === 'idle' ? offerG : game.g].ico;
+  b.classList.toggle('glow', game.phase === 'idle'); b.classList.toggle('ask', game.phase === 'asked');
+}
+function gameReset() { clearTimeout(askT); game = { phase: 'idle', g: null, starter: false }; gx = {}; rolling = false; $('#gameCard').hidden = true; $('#gameCard').classList.remove('min'); sheet('gameSheet', false); updateGameBtn(); }
+function gameEnd() { // cancelled, declined, closed: after 8-10 more messages the icon offers a different game
+  const prev = game.g || offerG; gameReset(); lastOffered = prev; offerG = newOffer(prev); rotateAt = exchanged + 8 + rand(3); updateGameBtn();
+}
+function startPlay(g, starter) {
+  clearTimeout(askT); game.phase = 'play'; game.g = g; game.starter = starter; gx = { mine: [], theirs: [], round: 0, matches: 0, q: null, qs: null, turn: starter ? 'me' : 'them', res: null, revealed: false, done: false };
+  if (g !== 'td' && starter) newQuestion();
+  renderGame(); updateGameBtn();
+}
+function newQuestion() { // only the person who started the game picks the questions; the other phone shows the same one
+  let q;
+  if (game.g === 'tot') q = [0, 1, 2, 3, 4].map(() => draw('usedTOT', 0, TOT.length));
+  else q = draw(KEY[game.g], 0, DECK_LEN[KEY[game.g]]);
+  lastQSent = Date.now(); send({ t: 'game', a: 'q', q }); setQuestion(q);
+}
+function setQuestion(q) {
+  if (game.phase !== 'play') return;
+  if (game.g === 'tot') { const qs = Array.isArray(q) ? q : [q]; qs.forEach(i => markUsed('usedTOT', i)); gx.qs = qs; }
+  else { markUsed(KEY[game.g], q); gx.q = q; }
+  gx.mine = []; gx.theirs = []; gx.round = 0; gx.matches = 0; gx.revealed = false; gx.done = false;
+  renderGame(); demoPick();
+}
+function demoPick() { if (!DEMO || !(game.phase === 'play' && game.g !== 'td')) return; const r = gx.round; setTimeout(() => { if (game.phase === 'play' && gx.round === r) onGame({ a: 'pick', v: rand(2), r }); }, 1600 + rand(1200)); }
+const optsOf = () => game.g === 'tot' ? TOT[gx.qs[gx.round]] : game.g === 'wyr' ? WYR[gx.q] : null;
+function pick(v) {
+  if (game.phase !== 'play' || gx.mine[gx.round] != null || gx.revealed) return;
+  gx.mine[gx.round] = v; send({ t: 'game', a: 'pick', v, r: gx.round }); checkBoth(); renderGame();
+}
+function checkBoth() {
+  const r = gx.round; if (gx.mine[r] == null || gx.theirs[r] == null || gx.revealed) return;
+  gx.revealed = true; const same = gx.mine[r] === gx.theirs[r]; if (same) gx.matches++;
+  if (game.g === 'tot') {
+    renderGame();
+    setTimeout(() => { if (game.phase !== 'play' || gx.round !== r) return; if (r >= 4) { gx.done = true; } else { gx.round++; gx.revealed = false; demoPick(); } renderGame(); }, 1300);
+  }
+}
+function btn(label, fn, cls, dis) { const b = document.createElement('button'); b.className = 'gc-btn' + (cls ? ' ' + cls : ''); b.textContent = label; b.onclick = fn; b.disabled = !!dis; return b; }
+function renderGame() {
+  const card = $('#gameCard'); if (game.phase !== 'play') { card.hidden = true; return; }
+  card.hidden = false;
+  const G = GAMES[game.g], acts = $('#gcActs'), txt = $('#gcText'); acts.replaceChildren();
+  const theirsIn = gx.theirs[gx.round] != null && !gx.revealed;
+  if (!rolling) $('#gcPill').textContent = G.ico + ' ' + G.name + (theirsIn ? ' ✓' : '');
+  const line = t => { txt.textContent = t; };
+  const nl = (a, b) => { txt.replaceChildren(); [a, b].forEach(t => { const d = document.createElement('div'); d.textContent = t; txt.appendChild(d); }); };
+  if (game.g === 'td') {
+    if (rolling) { line('Spinning…'); return; }
+    if (gx.res) line((gx.res.r === 'T' ? 'TRUTH' : 'DARE') + ' · ' + (gx.res.who === 'me' ? 'You' : 'Stranger') + ': ' + tdText(gx.res.q));
+    else line(gx.turn === 'me' ? 'Your turn: tap Spin' : "Stranger's turn…");
+    if (gx.turn === 'me') acts.appendChild(btn('Spin', spinTD));
+    return;
+  }
+  const mine = gx.mine[gx.round], theirs = gx.theirs[gx.round];
+  if (game.g === 'wyr' || game.g === 'nhie') {
+    const labels = game.g === 'wyr' ? ['A', 'B'] : ['Koresi', 'Korini'];
+    if (gx.q == null) { line('Getting a question…'); return; }
+    const o = game.g === 'wyr' ? WYR[gx.q] : null;
+    if (!gx.revealed) {
+      if (game.g === 'wyr') nl('A: ' + o[0], 'B: ' + o[1]); else line(NHIE[gx.q]);
+      labels.forEach((l, i) => acts.appendChild(btn(l, () => pick(i), mine === i ? 'sel' : '', mine != null)));
+    } else {
+      const nm = v => game.g === 'wyr' ? ['A', 'B'][v] : ['Koresi', 'Korini'][v];
+      nl('You: ' + nm(mine) + ' · Stranger: ' + nm(theirs), mine === theirs ? 'Matched! 🎉' : 'Different picks 😄');
+      acts.appendChild(btn('Next ▸', () => newQuestionAny()));
+    }
+    return;
+  }
+  // this or that: 5 quick rounds
+  if (gx.qs == null) { line('Getting the questions…'); return; }
+  if (gx.done) {
+    const pct = Math.round(gx.matches / 5 * 100);
+    nl('⚡ Vibe Match ' + pct + '%!', pct >= 80 ? 'Wow, same vibe!' : pct >= 40 ? 'Nice, some things match' : 'Very different, so fun!');
+    acts.appendChild(btn('Play again', () => newQuestionAny())); return;
+  }
+  const o = TOT[gx.qs[gx.round]];
+  if (!gx.revealed) {
+    nl('Round ' + (gx.round + 1) + '/5 · ' + o[0] + ' or ' + o[1] + '?', mine == null ? 'Tap fast!' : 'Waiting for Stranger…');
+    o.forEach((l, i) => acts.appendChild(btn(l, () => pick(i), mine === i ? 'sel' : '', mine != null)));
+  } else {
+    nl('Round ' + (gx.round + 1) + '/5 · You: ' + o[mine] + ' · Stranger: ' + o[theirs], mine === theirs ? 'Match! ✔' : 'Different ✖');
+  }
+}
+function newQuestionAny() { if (game.starter) newQuestion(); else { newQuestion(); } } // either person can ask for the next one
+function spinTD() {
+  if (game.phase !== 'play' || gx.turn !== 'me' || rolling) return;
+  const r = Math.random() < 0.5 ? 'T' : 'D', q = r === 'T' ? draw('usedTD', 0, 50) : draw('usedTD', 50, 100);
+  send({ t: 'game', a: 'spin', r, q }); animateSpin(r, q, 'me');
+}
+function animateSpin(r, q, who) {
+  rolling = true; renderGame(); $('#gameCard').hidden = false;
+  let i = 0; const iv = setInterval(() => { $('#gcPill').textContent = (i++ % 2 ? '🟢 Truth' : '🔴 Dare'); }, 90);
+  setTimeout(() => {
+    clearInterval(iv); rolling = false; if (game.phase !== 'play') return;
+    gx.res = { r, q, who }; gx.turn = who === 'me' ? 'them' : 'me'; renderGame();
+    if (DEMO && gx.turn === 'them') setTimeout(() => { if (game.phase === 'play') { const rr = Math.random() < 0.5 ? 'T' : 'D'; onGame({ a: 'spin', r: rr, q: rr === 'T' ? rand(50) : 50 + rand(50) }); } }, 3200);
+  }, 1300);
+}
 $('#gameBtn').onclick = () => {
-  if (game.phase === 'idle') { gameMode = 'ask'; $('#gameQ').textContent = 'Want to play Truth & Dare?'; $('#gameP').textContent = 'The other person is asked too. The game starts only if they say yes.'; sheet('gameSheet', true); }
+  const G = GAMES[game.phase === 'idle' ? offerG : game.g];
+  if (game.phase === 'idle') { gameMode = 'ask'; $('#gameQ').textContent = 'Want to play ' + G.name + '?'; $('#gameP').textContent = 'The other person is asked too. The game starts only if they say yes.'; sheet('gameSheet', true); }
   else if (game.phase === 'asking') toast('Waiting for Stranger to answer…');
-  else if (game.phase === 'asked') { gameMode = 'answer'; $('#gameQ').textContent = 'Stranger wants to play Truth & Dare'; $('#gameP').textContent = 'Do you want to play?'; sheet('gameSheet', true); }
-  else if (game.phase === 'play') { const gp = $('#gamePanel'); gp.hidden = !gp.hidden; }
+  else if (game.phase === 'asked') { gameMode = 'answer'; $('#gameQ').textContent = 'Stranger wants to play ' + G.name; $('#gameP').textContent = 'Do you want to play?'; sheet('gameSheet', true); }
+  else if (game.phase === 'play') { const c = $('#gameCard'); c.hidden = false; c.classList.remove('min'); $('#gcMin').textContent = '▾'; }
 };
 $('#gameYes').onclick = () => {
   sheet('gameSheet', false);
   if (gameMode === 'ask' && game.phase === 'idle') {
-    send({ t: 'game', a: 'ask' }); game.phase = 'asking'; updateGameBtn(); toast('Asked. Waiting for Stranger…');
-    clearTimeout(askT); askT = setTimeout(() => { if (game.phase === 'asking') { game.phase = 'idle'; updateGameBtn(); toast('No answer. Try again later.'); } }, 30000);
+    game.g = offerG; send({ t: 'game', a: 'ask', g: offerG }); game.phase = 'asking'; updateGameBtn(); toast('Asked. Waiting for Stranger…');
+    clearTimeout(askT); askT = setTimeout(() => { if (game.phase === 'asking') { game.phase = 'idle'; game.g = null; updateGameBtn(); toast('No answer. Try again later.'); } }, 30000);
     if (DEMO) setTimeout(() => onGame({ a: 'accept' }), 1500);
-  } else if (gameMode === 'answer' && game.phase === 'asked') { send({ t: 'game', a: 'accept' }); startPlay('them'); }
+  } else if (gameMode === 'answer' && game.phase === 'asked') { send({ t: 'game', a: 'accept' }); startPlay(game.g, false); }
 };
-$('#gameNo').onclick = () => { sheet('gameSheet', false); if (gameMode === 'answer' && game.phase === 'asked') { send({ t: 'game', a: 'decline' }); game.phase = 'idle'; updateGameBtn(); } };
-$('#gameClose').onclick = () => { send({ t: 'game', a: 'close' }); gameReset(); };
-$('#spinBtn').onclick = () => {
-  if (game.phase !== 'play' || game.turn !== 'me' || spinning) return;
-  const r = Math.random() < 0.5 ? 'T' : 'D', q = Math.floor(Math.random() * 20), sd = Math.floor(Math.random() * 100);
-  send({ t: 'game', a: 'spin', r, q, s: sd }); animateSpin(r, q, sd, 'me'); // only this tiny message is sent; both phones animate the same result
-};
-function animateSpin(r, q, sd, who) {
-  spinning = true; $('#spinBtn').disabled = true; $('#gameRes').textContent = ''; $('#gamePanel').hidden = false;
-  const w = $('#wheel'), deg = 360 * 5 + (r === 'T' ? -90 : 90) + ((sd % 120) - 60);
-  w.style.transition = 'none'; w.style.transform = 'rotate(0deg)'; void w.offsetWidth;
-  w.style.transition = 'transform 1.8s cubic-bezier(.17,.67,.2,1)'; w.style.transform = 'rotate(' + deg + 'deg)';
-  $('#gameTurn').textContent = 'Spinning…';
-  setTimeout(() => {
-    spinning = false; if (game.phase !== 'play') return;
-    const list = r === 'T' ? TRUTHS : DARES;
-    $('#gameRes').textContent = (r === 'T' ? 'TRUTH: ' : 'DARE: ') + list[q % list.length];
-    $('#gameTurn').textContent = who === 'me' ? 'You must answer! Then it is their turn.' : 'Stranger must answer. Then it is your turn.';
-    game.turn = who === 'me' ? 'them' : 'me'; $('#spinBtn').disabled = game.turn !== 'me';
-    if (DEMO && game.turn === 'them') setTimeout(() => onGame({ a: 'spin', r: Math.random() < 0.5 ? 'T' : 'D', q: Math.floor(Math.random() * 20), s: Math.floor(Math.random() * 100) }), 3500);
-  }, 1900);
-}
+$('#gameNo').onclick = () => { sheet('gameSheet', false); if (gameMode === 'answer' && game.phase === 'asked') { send({ t: 'game', a: 'decline' }); gameEnd(); } };
+$('#gcX').onclick = () => { send({ t: 'game', a: 'close' }); gameEnd(); };
+$('#gcMin').onclick = () => { const c = $('#gameCard'); c.classList.toggle('min'); $('#gcMin').textContent = c.classList.contains('min') ? '▴' : '▾'; };
 function onGame(m) {
-  if (!inChat || inGroup) return;
-  if (m.a === 'ask') { if (game.phase === 'idle') { game.phase = 'asked'; updateGameBtn(); } }
-  else if (m.a === 'accept') { if (game.phase === 'asking') startPlay('me'); }
-  else if (m.a === 'decline') { if (game.phase === 'asking') { clearTimeout(askT); game.phase = 'idle'; updateGameBtn(); toast("Stranger doesn't want to play right now"); } }
-  else if (m.a === 'spin') { if (game.phase === 'play' && game.turn === 'them' && !spinning) animateSpin(m.r === 'D' ? 'D' : 'T', m.q | 0, m.s | 0, 'them'); }
-  else if (m.a === 'close') { if (game.phase === 'play' || game.phase === 'asked') { gameReset(); toast('Stranger closed the game'); } }
+  if (!inChat || inGroup || inMovie) return;
+  if (m.a === 'ask') { if (game.phase === 'idle') { game.phase = 'asked'; game.g = GAMES[m.g] ? m.g : 'td'; updateGameBtn(); } }
+  else if (m.a === 'accept') { if (game.phase === 'asking') startPlay(game.g, true); }
+  else if (m.a === 'decline') { if (game.phase === 'asking') { toast("Stranger doesn't want to play right now"); gameEnd(); } }
+  else if (m.a === 'spin') { if (game.phase === 'play' && game.g === 'td' && gx.turn === 'them' && !rolling) { markUsed('usedTD', m.q | 0); animateSpin(m.r === 'D' ? 'D' : 'T', m.q | 0, 'them'); } }
+  else if (m.a === 'q') { if (game.phase === 'play' && game.g !== 'td') { if (Date.now() - lastQSent < 1500 && game.starter) return; setQuestion(m.q); } }
+  else if (m.a === 'pick') { if (game.phase === 'play' && game.g !== 'td') { gx.theirs[m.r | 0] = m.v === 1 ? 1 : 0; checkBoth(); renderGame(); } }
+  else if (m.a === 'close') { if (game.phase === 'play' || game.phase === 'asked') { toast('Stranger closed the game'); gameEnd(); } }
+}
+
+/* ---------- Movie Room: watch a YouTube video together (the video comes from YouTube, we only pass the video id and the time) ---------- */
+function ytId(raw) {
+  let t = String(raw || '').trim(); if (!t) return null;
+  if (!/^https?:\/\//i.test(t)) { if (/^[a-z][a-z0-9+.-]*:/i.test(t) && !/^[^/]*\.[a-z]{2,}/i.test(t)) return null; t = 'https://' + t; }
+  let u; try { u = new URL(t); } catch { return null; }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+  const h = u.hostname.toLowerCase().replace(/^(www|m|music)\./, ''); let id = null;
+  if (h === 'youtu.be') id = u.pathname.split('/')[1];
+  else if (h === 'youtube.com' || h === 'youtube-nocookie.com') {
+    if (u.pathname === '/watch') id = u.searchParams.get('v');
+    else { const mm = /^\/(shorts|embed|live|v)\/([^/?#]+)/.exec(u.pathname); if (mm) id = mm[2]; }
+  }
+  return id && /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+}
+let ytIgnorePlay = false, player = null, ytReady = false, ytP = null, curVid = null, ytRemote = 0, baseT = 0, baseAt = 0, ytPoll = null;
+function loadYT() {
+  if (window.YT && window.YT.Player) return Promise.resolve();
+  if (!ytP) ytP = new Promise((res, rej) => { window.onYouTubeIframeAPIReady = res; loadScript('https://www.youtube.com/iframe_api').catch(rej); setTimeout(() => rej(new Error('timeout')), 15000); }).catch(e => { ytP = null; throw e; });
+  return ytP;
+}
+function showMv(text) { const m = $('#mvMsg'); m.textContent = text; m.hidden = false; }
+function enterMovieUI() {
+  $('#movieBox').hidden = false; $('#ytInput').value = ''; curVid = null; $('#mvHint').hidden = true; showMv('Paste a YouTube link above and press Play. You both watch together.');
+  clearInterval(ytPoll); ytPoll = setInterval(seekWatch, 500);
+}
+function destroyPlayer() { try { if (player && player.destroy) player.destroy(); } catch {} player = null; ytReady = false; curVid = null; $('#mvHost').replaceChildren(); }
+function exitMovieUI() { inMovie = false; $('#chat').classList.remove('movie'); $('#movieBox').hidden = true; clearInterval(ytPoll); destroyPlayer(); }
+const nowT = () => { try { return Math.round(player.getCurrentTime() * 10) / 10; } catch { return 0; } };
+function onYtState(e) {
+  if (e.data === 1 && ytIgnorePlay) { ytIgnorePlay = false; return; } // the automatic start after loading a video is not a button press
+  if (Date.now() < ytRemote || !curVid) return; // changes we made because the partner pressed something are not sent back
+  if (e.data === 1) { send({ t: 'yt_play', ts: nowT() }); $('#mvHint').hidden = true; } else if (e.data === 2) send({ t: 'yt_pause', ts: nowT() });
+}
+function onYtError(e) {
+  curVid = null; $('#mvHint').hidden = true;
+  showMv([101, 150, 153].includes(e && e.data) ? 'This video cannot be played here — try another YouTube link' : 'This video cannot be played here — try another YouTube link');
+}
+function seekWatch() { // a jump in time that is not normal playback = the person used the seek bar
+  if (!player || !ytReady || !curVid) return;
+  let cur, st; try { cur = player.getCurrentTime(); st = player.getPlayerState(); } catch { return; }
+  const expected = baseT + (st === 1 ? (Date.now() - baseAt) / 1000 : 0);
+  if (Date.now() > ytRemote && Math.abs(cur - expected) > 1.6) send({ t: 'yt_seek', ts: Math.round(cur * 10) / 10 });
+  baseT = cur; baseAt = Date.now();
+}
+function makePlayer(id) {
+  return new Promise(res => {
+    const host = document.createElement('div'); host.id = 'ytPlayer'; $('#mvHost').replaceChildren(host);
+    player = new window.YT.Player('ytPlayer', {
+      host: 'https://www.youtube-nocookie.com', width: '100%', height: '100%', videoId: id,
+      playerVars: { playsinline: 1, rel: 0, modestbranding: 1, autoplay: 1, origin: location.origin },
+      events: { onReady: () => { ytReady = true; res(); }, onStateChange: onYtState, onError: onYtError }
+    });
+  });
+}
+async function loadVideo(id, remote) {
+  curVid = id; $('#mvMsg').hidden = true; $('#mvHint').hidden = true;
+  try { await loadYT(); } catch { curVid = null; return showMv('Could not load YouTube. Check your internet and try again.'); }
+  if (!inMovie) return;
+  ytRemote = Date.now() + 500; ytIgnorePlay = true; setTimeout(() => { ytIgnorePlay = false; }, 4000);
+  if (player && ytReady) player.loadVideoById(id, 0); else await makePlayer(id);
+  baseT = 0; baseAt = Date.now();
+  if (remote) toast('Stranger loaded a video'); else send({ t: 'yt_load', v: id });
+}
+function playClicked() {
+  const id = ytId($('#ytInput').value);
+  if (!id) return toast('Please paste a valid YouTube link (watch, youtu.be or shorts)');
+  $('#ytInput').value = ''; $('#ytInput').blur(); loadVideo(id, false);
+}
+$('#ytPlay').onclick = playClicked;
+$('#ytInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); playClicked(); } });
+$('#mvHint').onclick = () => { try { player.unMute(); player.playVideo(); } catch {} $('#mvHint').hidden = true; };
+function onYt(m) {
+  if (!inMovie) return;
+  if (m.t === 'yt_load') { loadVideo(m.v, true); return; }
+  if (!player || !ytReady || !curVid) return;
+  ytRemote = Date.now() + 700; const far = (ts, d) => { try { return Math.abs(player.getCurrentTime() - ts) > d; } catch { return false; } };
+  try {
+    if (m.t === 'yt_play') { if (far(m.ts, 1.2)) player.seekTo(m.ts, true); player.playVideo(); setTimeout(() => { try { if (player.isMuted() || player.getPlayerState() !== 1) $('#mvHint').hidden = false; } catch {} }, 1500); }
+    else if (m.t === 'yt_pause') { player.pauseVideo(); if (far(m.ts, 0.6)) player.seekTo(m.ts, true); }
+    else if (m.t === 'yt_seek') player.seekTo(m.ts, true);
+  } catch {}
+  baseT = nowT(); baseAt = Date.now();
 }
 
 function paintAdda() {
@@ -843,5 +1088,5 @@ setTheme(store.get('theme', matchMedia('(prefers-color-scheme: dark)').matches ?
 /* ---------- start ---------- */
 document.addEventListener('visibilitychange', () => { if (!document.hidden && ws && ws.readyState > 1) connect(); });
 if (window.visualViewport) visualViewport.addEventListener('resize', () => { if ($('#chat').classList.contains('on')) { const b = $('#msgs'); b.scrollTop = b.scrollHeight; } });
-pollStats(); setInterval(pollStats, 12000);
+pollStats(); setInterval(pollStats, 6000);
 })();
