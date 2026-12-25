@@ -6,6 +6,7 @@ const path = require('path');
 const zlib = require('zlib');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
+const { hasLink, hasPhone, cleanText, normalizeText, tokensOf, hasFuzzyBadWord } = require('./public/rules.js');
 
 /* ====================== settings (all can be changed with environment variables) ====================== */
 const PORT = process.env.PORT || 3000;
@@ -23,6 +24,7 @@ const GROUP_MAX = 20;               // people per Adda room
 const HISTORY_MAX = 10;             // last messages shown to a new person in Adda
 const TEXT_MAX = 400;               // characters per message
 const TEXT_GAP_MS = +process.env.TEXT_GAP_MS || 800; // 1 text message per 0.8 second
+const ADDA_TEXT_GAP_MS = 1400;      // minimum 1.4s gap between text messages in Adda
 const VOICE_GAP_MS = 5000;          // 5 second wait between voice notes
 const VOICE_MAX_S = 30;             // 1-to-1 voice note
 const VOICE_MAX_GROUP_S = 20;       // Adda voice note
@@ -33,6 +35,8 @@ const PHOTO_UNLOCK_MS = 30000;      // photo unlocks after 30 seconds ...
 const PHOTO_UNLOCK_MSGS = 5;        // ... or after 5 messages
 const SKIP_DELAY_MS = 2000;         // Next/Skip works only 2 seconds after a match
 const IDLE_MS = +process.env.IDLE_MS || 5 * 60 * 1000; // disconnect after 5 minutes of no activity
+const MOVIE_IDLE_MS = 25 * 60 * 1000; // Movie Room paused/empty idle cleanup (25 minutes)
+const MOVIE_OFFER_MS = 60 * 1000;   // Watch Together invite unlocks after 60s and >=4 messages
 const BAN_MS = 24 * 3600 * 1000;    // EVERY ban is exactly 24 hours, never permanent
 const BAN_AFTER = 5;                // banned when MORE than 5 different people report you
 const REPORT_WINDOW = 24 * 3600 * 1000;
@@ -40,7 +44,21 @@ const RECENT_MS = 30 * 1000;        // do not re-match the same two people for 3
 const BROADCAST_MS = 10 * 1000;     // online counters every 10 seconds
 const DAY_MS = 24 * 3600 * 1000;
 const MEME_CD_MS = 15000;           // Adda meme sound: one for the whole room every 15 seconds
-const MEME_IDS = new Set(['faaah', 'awkward-moment', 'what-a-good-boy', 'boom-shaka-kr-na', 'nahi-nahi-saluke-yaha-kuchh-to-gadbad-hai']);
+const MEME_IDS = new Set([
+  'faaah', 'awkward-moment', 'what-a-good-boy', 'boom-shaka-kr-na',
+  'nahi-nahi-saluke-yaha-kuchh-to-gadbad-hai', 'le-ho-are-you',
+  'hindi-guy-said-sorry', 'masti-dekho-bc-cid-dubbing'
+]);
+const ADDA_NAMES = [
+  '🐼 Panda', '🐰 Bunny', '🦊 Fox', '🐱 Cat', '🐯 Tiger',
+  '🦁 Lion', '🦉 Owl', '🐸 Frog', '🦆 Duck', '🐧 Penguin',
+  '🐨 Koala', '🐒 Monkey', '🐬 Dolphin', '🐺 Wolf', '🐻 Bear',
+  '🐹 Hamster', '🦦 Otter', '🐶 Puppy', '🐢 Turtle', '🦅 Eagle'
+];
+const ADDA_POST_LEAVE_MS = 10 * 60 * 1000; // keep post-leave report active 10 minutes
+const ADDA_REJOIN_CD_MS = 30 * 1000;       // 30s cooldown after leaving Adda
+const ADDA_BOUNCE_CD_MS = 5 * 60 * 1000;   // 5m cooldown if >3 joins/leaves in 5 minutes
+const GKEYS = ['td', 'wyr', 'tot', 'nhie'];
 const VOICE_LOCK_MS = 30000;        // Adda voice button is locked for the first 30 seconds after joining
 const VOICE_REPORTS_TO_REMOVE = 3;  // 3 different people report a voice note: it is removed and the sender is banned 24h
 const STRIKES_TO_BAN = 3;           // 3 blocked bad words = 24 hour ban
@@ -56,33 +74,7 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
   '.json': 'application/json; charset=utf-8', '.xml': 'application/xml', '.bin': 'application/octet-stream', '.webp': 'image/webp', '.mp3': 'audio/mpeg' };
 const TEXTY = new Set(['.html', '.js', '.css', '.svg', '.txt', '.json', '.xml']);
 
-/* ====================== text rules: links + phone numbers (same rules run in the browser) ====================== */
-const LINK_RE = /(?:https?:\/\/|ftp:\/\/|www\.)\S+|\b(?:t\.me|wa\.me|bit\.ly|tinyurl\.com)\/?\S*|\b[\w-]+(?:\.[\w-]+)*\.(?:com|net|org|xyz|online|bd|site|link|app|info|store|shop|click|top|live|chat|gg|ly|io|me|co|tv|page|dev|cc|ru|pk)\b(?:\/\S*)?|\b\w+\s*(?:\(dot\)|\[dot\]|\sdot\s)\s*(?:com|net|org|xyz|online|bd)\b/gi;
-const hasLink = (t) => { LINK_RE.lastIndex = 0; return LINK_RE.test(t); };
-// Bengali (০-৯), Arabic-Indic and full-width digits are turned into 0-9 first, then ANY group of 7 or more digits
-// (even with spaces - . ( ) / _ between them) counts as a phone number.
-const toAsciiDigits = (t) => t.normalize('NFKC')
-  .replace(/[\u09E6-\u09EF]/g, d => String(d.charCodeAt(0) - 0x09E6))
-  .replace(/[\u0660-\u0669]/g, d => String(d.charCodeAt(0) - 0x0660));
-const PHONE_RE = /[+(]?\d(?:[\s\-.()\/_]*\d){6,}/;
-const hasPhone = (t) => PHONE_RE.test(toAsciiDigits(t));
-
-/* ====================== bad-word filter (badwords.json: Bangla, Banglish, English, Hindi/Hinglish) ====================== */
-const SUBS = { '@': 'a', '$': 's', '!': 'i', '0': 'o', '1': 'i', '3': 'e', '4': 'a', '5': 's', '7': 't' };
-function normalizeText(input) {
-  let s = String(input).normalize('NFKC').toLowerCase();
-  // f u c k / f.u.c.k / f-u-c-k  (3 or more single letters with spaces or dots between) -> fuck
-  s = s.replace(/(?<![\p{L}\p{M}\p{N}])((?:\p{L}[\s.\-_*]+){2,}\p{L})(?![\p{L}\p{M}\p{N}])/gu, m => m.replace(/[\s.\-_*]+/g, ''));
-  // fu.ck / fu-ck / fu_ck  (dots, dashes or stars inside one word)
-  s = s.replace(/(?<=[\p{L}\p{M}])[.\-_*]+(?=[\p{L}\p{M}])/gu, '');
-  // symbols and numbers used instead of letters: f@ck, sh!t, b1tch, $hit, a55 (repeat so a55 -> as5 -> ass)
-  for (let i = 0; i < 3; i++) {
-    s = s.replace(/(?<=\p{L})!(?=\p{L})/gu, 'i')
-         .replace(/(?<=\p{L})[@$013457]|[@$013457](?=\p{L})/gu, c => SUBS[c]);
-  }
-  return s.replace(/(.)\1+/gu, '$1'); // fuuuck -> fuck, shiiit -> shit
-}
-const tokensOf = (s) => s.match(/[\p{L}\p{M}\p{N}]+/gu) || [];
+/* ====================== text rules & bad-word filter (shared via public/rules.js) ====================== */
 let BAD = { words: new Set(), stems: [], phrases: [] }, badMtime = 0;
 const BADFILE = path.join(__dirname, 'badwords.json');
 function loadBadwords() {
@@ -95,13 +87,17 @@ function loadBadwords() {
       if (!n) continue; if (n.includes(' ')) phrases.push(n); else if (n.length >= 3 || /[^\x00-\x7f]/.test(n)) words.add(n);
     }
     for (const w of (j.phrases || [])) { const n = tokensOf(normalizeText(w)).join(' '); if (n) phrases.push(n); }
-    for (const w of (j.stems || [])) { const n = tokensOf(normalizeText(w)).join(''); if (n.length >= 4) stems.push(n); }
+    for (const w of (j.stems || [])) {
+      const n = tokensOf(normalizeText(w)).join('');
+      if (n.length >= 4 || (n.length >= 3 && /[^\x00-\x7f]/.test(n))) stems.push(n);
+    }
     BAD = { words, stems, phrases };
     console.log('badwords.json loaded:', words.size, 'words,', stems.length, 'stems,', phrases.length, 'phrases');
   } catch (e) { console.error('badwords.json problem:', e && e.message); }
 }
 loadBadwords(); setInterval(loadBadwords, 60000); // edits are picked up within a minute
 function hasBadWord(text) {
+  if (hasFuzzyBadWord(text)) return true;
   const norm = normalizeText(text), toks = tokensOf(norm);
   for (const tk of toks) { if (BAD.words.has(tk)) return true; for (const st of BAD.stems) if (tk.startsWith(st)) return true; }
   const joined = ' ' + toks.join(' ') + ' ';
@@ -213,7 +209,10 @@ const server = http.createServer((req, res) => {
 
 /* ====================== realtime ====================== */
 const queues = { bd: [], global: [], movie: [] };
-const rooms = new Map();          // Adda rooms: id -> { id, members:Set, history:[] }
+const rooms = new Map();          // Adda rooms: id -> { id, members:Set, history:[], voices:Map, memeUntil:0, recentLeft:Map }
+const movieRooms = new Map();     // Movie rooms: id -> { id, members:[], state:{videoId,time,playing,updatedAt}, pending:null, fromChat:false }
+const addaRejoins = new Map();    // token -> { times:[], until, msg }
+let addaSoundsPaused = false;
 const bans = new Map();           // device token -> ban end time
 const ipBans = new Map();         // ip -> ban end time (only used when BAN_BY_IP=1)
 const reports = new Map();        // reported token -> Map(reporter token -> time)
@@ -222,14 +221,25 @@ const ipPhotoLog = new Map();     // ip -> [times of photos sent]
 const connPerIp = new Map();      // ip -> number of open connections
 const handshakes = new Map();     // ip -> { n, t0 }
 const floodBlocked = new Map();   // ip -> time until we ignore it
-let nextId = 1, nextRoom = 1;
-const S = { boot: Date.now(), conn: 0, chats: 0, day: '', dayConn: 0, dayChats: 0, dayReports: 0 };
+let nextId = 1, nextRoom = 1, nextMovieRoom = 1;
+const S = {
+  boot: Date.now(), conn: 0, chats: 0, day: '', dayConn: 0, dayChats: 0, dayReports: 0,
+  peakOnlineToday: 0, movieToday: 0, movieBoot: 0,
+  blockedProfanity: 0, blockedBlank: 0, blockedLink: 0, blockedPhone: 0
+};
 const banLog = [];                // newest at the end: { at, kind, reason, id }
 const banReasonByKey = new Map(); // token (or ip) -> why it was banned
 const strikes = new Map();        // token -> { n, t } bad-word strikes
 const shortId = (k) => crypto.createHash('sha1').update(String(k)).digest('hex').slice(0, 8);
 const bdDay = () => new Date(Date.now() + 6 * 3600 * 1000).toISOString().slice(0, 10); // Bangladesh date
-function rollDay() { const d = bdDay(); if (S.day !== d) { S.day = d; S.dayConn = 0; S.dayChats = 0; S.dayReports = 0; } }
+function rollDay() {
+  const d = bdDay();
+  if (S.day !== d) {
+    S.day = d; S.dayConn = 0; S.dayChats = 0; S.dayReports = 0;
+    S.peakOnlineToday = wss ? wss.clients.size : 0; S.movieToday = 0;
+    S.blockedProfanity = 0; S.blockedBlank = 0; S.blockedLink = 0; S.blockedPhone = 0;
+  }
+}
 function logEvent(kind, reason, id) { banLog.push({ at: Date.now(), kind, reason, id: id || '' }); if (banLog.length > 200) banLog.shift(); }
 
 /* ====================== hidden admin panel (owner only) ====================== */
@@ -247,16 +257,27 @@ function adminAuthed(req) {
   return true;
 }
 function adminStats() {
-  rollDay(); const now = Date.now(); let adda = 0, paired = 0;
+  rollDay(); const now = Date.now(); let adda = 0, paired = 0, inMovie = 0, activeCds = 0;
   for (const r of rooms.values()) adda += r.members.size;
-  for (const c of wss.clients) if (c.partner) paired++;
+  for (const r of movieRooms.values()) inMovie += r.members.length;
+  for (const c of wss.clients) if (c.partner && !c.movieRoom) paired++;
+  for (const rc of addaRejoins.values()) if (rc.until > now) activeCds++;
   const list = [];
   for (const [k, until] of bans) if (until > now) list.push({ id: shortId(k), until, reason: banReasonByKey.get(k) || 'ban' });
   for (const [k, until] of ipBans) if (until > now) list.push({ id: 'ip-' + shortId(k), until, reason: banReasonByKey.get('ip:' + k) || 'ban' });
   list.sort((a, b) => b.until - a.until);
-  return { realOnline: wss.clients.size, adda, chats1on1: Math.floor(paired / 2),
+  return {
+    realOnline: wss.clients.size, adda, chats1on1: Math.floor(paired / 2),
+    activeMovieRooms: movieRooms.size, inMovieRooms: inMovie,
+    movieSessions: { today: S.movieToday, boot: S.movieBoot },
+    peakOnlineToday: Math.max(S.peakOnlineToday, wss.clients.size),
+    queues: { bd: queues.bd.length, global: queues.global.length, movie: queues.movie.length },
+    blockedToday: { profanity: S.blockedProfanity, blank: S.blockedBlank, link: S.blockedLink, phone: S.blockedPhone },
+    activeRejoinCooldowns: activeCds,
+    addaSoundsPaused,
     connections: { today: S.dayConn, boot: S.conn }, chatsStarted: { today: S.dayChats, boot: S.chats },
-    activeBans: list.length, bans: list.slice(0, 100), log: banLog.slice(-60).reverse(), reportsToday: S.dayReports, uptimeMin: (now - S.boot) / 60000 };
+    activeBans: list.length, bans: list.slice(0, 100), log: banLog.slice(-60).reverse(), reportsToday: S.dayReports, uptimeMin: (now - S.boot) / 60000
+  };
 }
 function handleAdmin(req, res, origin, url) {
   if (!ADMIN_ON) return false;
@@ -308,6 +329,21 @@ function handleAdmin(req, res, origin, url) {
     });
     return true;
   }
+  if (isPost && sub === '/api/adda/clear') {
+    if (!ajax || !adminAuthed(req)) { adminJson(res, origin, 401, { ok: false }); return true; }
+    resetAdda();
+    logEvent('adda', 'admin cleared Adda history');
+    adminJson(res, origin, 200, { ok: true });
+    return true;
+  }
+  if (isPost && sub === '/api/adda/sounds') {
+    if (!ajax || !adminAuthed(req)) { adminJson(res, origin, 401, { ok: false }); return true; }
+    addaSoundsPaused = !addaSoundsPaused;
+    for (const r of rooms.values()) toRoom(r, { t: 'adda_sounds', paused: addaSoundsPaused });
+    logEvent('adda', addaSoundsPaused ? 'admin paused Adda sounds' : 'admin resumed Adda sounds');
+    adminJson(res, origin, 200, { ok: true, paused: addaSoundsPaused });
+    return true;
+  }
   adminJson(res, origin, 404, { ok: false }); return true; // anything else under the secret path
 }
 
@@ -340,9 +376,42 @@ const banUntil = (c) => Math.max(bans.get(c.tok) || 0, BAN_BY_IP ? (ipBans.get(c
 
 function removeFromQueues(c) { for (const k of Object.keys(queues)) queues[k] = queues[k].filter(x => x !== c); }
 
-/* ---- 1-to-1 chat ---- */
+/* ---- 1-to-1 chat & Movie Rooms ---- */
+const pickRandomGame = (exclude) => {
+  const pool = GKEYS.filter(k => k !== exclude);
+  return pool[Math.floor(Math.random() * pool.length)];
+};
+const currentRoomTime = (r) => {
+  if (!r || !r.state.videoId) return 0;
+  return Math.max(0, Math.round((r.state.time + (r.state.playing ? (Date.now() - r.state.updatedAt) / 1000 : 0)) * 10) / 10);
+};
+const roomHostUid = (r) => r.members.length ? Math.min(...r.members.map(m => m.id)) : 0;
+function clearMoviePending(r) {
+  if (r && r.pending) { clearTimeout(r.pending.timer); r.pending = null; }
+}
+function leaveMovieRoom(c, notify = true) {
+  const r = c.movieRoom; if (!r) return;
+  c.movieRoom = null; c.partner = null; c.pair = null;
+  const idx = r.members.indexOf(c);
+  if (idx !== -1) r.members.splice(idx, 1);
+  if (r.pending && r.pending.requester === c) clearMoviePending(r);
+  if (r.members.length === 0) {
+    clearMoviePending(r);
+    movieRooms.delete(r.id);
+    return;
+  }
+  const rem = r.members[0];
+  const now = Date.now();
+  rem.partner = null; rem.pair = null;
+  rem.last = { tok: c.tok, ip: c.ip, at: now, reported: false };
+  c.last = { tok: rem.tok, ip: rem.ip, at: now, reported: false };
+  c.recent.set(rem.id, now); rem.recent.set(c.id, now);
+  if (notify) send(rem, { t: 'mv_partner_left', hostUid: rem.id });
+}
 function unpair(c, notify = true) {
+  if (c.movieRoom) { leaveMovieRoom(c, notify); return; }
   const p = c.partner;
+  if (c.pair && c.pair.movie && c.pair.movie.timer) { clearTimeout(c.pair.movie.timer); c.pair.movie.timer = null; }
   c.partner = null; c.pair = null;
   if (p) {
     const now = Date.now();
@@ -355,19 +424,94 @@ function unpair(c, notify = true) {
 }
 const compatible = (a, b) => a !== b && !a.blocked.has(b.id) && !b.blocked.has(a.id)
   && (Date.now() - (a.recent.get(b.id) || 0) > RECENT_MS);
+function createMovieRoom(a, b, fromChat = false) {
+  const r = {
+    id: nextMovieRoom++,
+    members: [a, b],
+    state: { videoId: null, time: 0, playing: false, updatedAt: Date.now() },
+    pending: null,
+    fromChat
+  };
+  movieRooms.set(r.id, r);
+  a.movieRoom = r; b.movieRoom = r;
+  a.partner = b; b.partner = a;
+  a.pair = null; b.pair = null;
+  a.last = null; b.last = null;
+  rollDay(); S.chats++; S.dayChats++; S.movieToday++; S.movieBoot++;
+  const hostUid = roomHostUid(r);
+  if (fromChat) {
+    send(a, { t: 'to_movie', hostUid, members: 2 });
+    send(b, { t: 'to_movie', hostUid, members: 2 });
+  } else {
+    send(a, { t: 'matched', kind: 'movie', hostUid, members: 2, state: null });
+    send(b, { t: 'matched', kind: 'movie', hostUid, members: 2, state: null });
+  }
+}
+function joinMovieRoom(r, c) {
+  const existing = r.members[0];
+  r.members.push(c);
+  c.movieRoom = r; c.partner = existing; existing.partner = c;
+  c.pair = null; existing.pair = null;
+  c.last = null; existing.last = null;
+  rollDay(); S.chats++; S.dayChats++; S.movieToday++; S.movieBoot++;
+  const hostUid = roomHostUid(r);
+  const st = r.state.videoId ? { videoId: r.state.videoId, time: currentRoomTime(r), playing: r.state.playing } : null;
+  send(c, { t: 'matched', kind: 'movie', hostUid, members: 2, state: st });
+  send(existing, { t: 'mv_joined', hostUid, members: 2 });
+}
+function convertPairToMovieRoom(a, b) {
+  if (!a || !b || a.partner !== b || !a.pair) return;
+  if (a.pair.movie && a.pair.movie.timer) { clearTimeout(a.pair.movie.timer); a.pair.movie.timer = null; }
+  createMovieRoom(a, b, true);
+}
 function pair(a, b) {
-  const info = { t0: Date.now(), n: 0, kind: a.mode === 'movie' ? 'movie' : 'chat' };   // used for the photo lock, skip delay and the Movie Room
+  if (a.mode === 'movie' || b.mode === 'movie') return createMovieRoom(a, b, false);
+  const info = {
+    t0: Date.now(), n: 0, kind: 'chat',
+    game: { offered: false, offerAt: GAME_UNLOCK_MSGS, g: null, lastG: null, phase: 'idle', asker: null, starter: null },
+    movie: { offered: false, declined: false, asker: null, timer: null }
+  };
+  info.movie.timer = setTimeout(() => {
+    info.movie.timer = null;
+    if (a.partner === b && a.pair === info && info.kind === 'chat' && !info.movie.offered && info.n >= 4) {
+      info.movie.offered = true;
+      send(a, { t: 'movie_offer' }); send(b, { t: 'movie_offer' });
+    }
+  }, MOVIE_OFFER_MS);
   a.partner = b; b.partner = a; a.pair = info; b.pair = info;
   a.last = null; b.last = null; rollDay(); S.chats++; S.dayChats++;
-  send(a, { t: 'matched', kind: info.kind }); send(b, { t: 'matched', kind: info.kind });
+  send(a, { t: 'matched', kind: 'chat' }); send(b, { t: 'matched', kind: 'chat' });
 }
 function tryMatch(c) {
+  if (c.mode === 'movie') {
+    for (const r of movieRooms.values()) {
+      if (r.members.length === 1 && compatible(c, r.members[0])) {
+        joinMovieRoom(r, c);
+        return;
+      }
+    }
+  }
   const q = queues[c.mode];
   const idx = q.findIndex(o => compatible(c, o));
   if (idx === -1) { if (!q.includes(c)) q.push(c); send(c, { t: 'waiting' }); return; }
   pair(c, q.splice(idx, 1)[0]);
 }
 setInterval(() => { // every 1.5 seconds: pair up anybody who is waiting together (fast matching)
+  // First try putting waiting movie seekers into any 1-seat movie rooms
+  if (queues.movie.length) {
+    for (let i = 0; i < queues.movie.length; i++) {
+      const c = queues.movie[i];
+      let placed = false;
+      for (const r of movieRooms.values()) {
+        if (r.members.length === 1 && compatible(c, r.members[0])) {
+          queues.movie.splice(i, 1); i--;
+          joinMovieRoom(r, c);
+          placed = true; break;
+        }
+      }
+      if (placed) continue;
+    }
+  }
   for (const mode of Object.keys(queues)) {
     const q = queues[mode];
     for (let i = 0; i < q.length; i++) {
@@ -381,23 +525,51 @@ setInterval(() => { // every 1.5 seconds: pair up anybody who is waiting togethe
 /* ---- Adda group rooms ---- */
 function toRoom(room, obj, except) { const s = JSON.stringify(obj); for (const m of room.members) if (m !== except && m.readyState === 1) m.send(s); }
 function joinGroup(c) {
+  const now = Date.now();
+  const rc = addaRejoins.get(c.tok);
+  if (rc && rc.until > now) {
+    return send(c, { t: 'adda_cd', until: rc.until, msg: rc.msg });
+  }
   leaveAll(c);
   let best = null;
   for (const r of rooms.values()) if (r.members.size < GROUP_MAX && (!best || r.members.size > best.members.size)) best = r;
-  if (!best) { best = { id: nextRoom++, members: new Set(), history: [], voices: new Map(), memeUntil: 0 }; rooms.set(best.id, best); }
+  if (!best) { best = { id: nextRoom++, members: new Set(), history: [], voices: new Map(), memeUntil: 0, recentLeft: new Map() }; rooms.set(best.id, best); }
   const used = new Set([...best.members].map(m => m.nick));
-  let nick; do { nick = 'Guest ' + (100 + Math.floor(Math.random() * 900)); } while (used.has(nick));
-  c.room = best; c.nick = nick; c.joinedAt = Date.now(); best.members.add(c);
-  send(c, { t: 'joined', room: best.id, nick, uid: c.id, count: best.members.size, max: GROUP_MAX, memeCd: Math.max(0, best.memeUntil - Date.now()) });
+  const avail = ADDA_NAMES.filter(n => !used.has(n));
+  const nick = avail.length ? avail[Math.floor(Math.random() * avail.length)] : ('User ' + (100 + Math.floor(Math.random() * 900)));
+  c.room = best; c.nick = nick; c.joinedAt = now; c.lastAddaNorm = ''; c.addaRepeat = 0; best.members.add(c);
+  send(c, { t: 'joined', room: best.id, nick, uid: c.id, count: best.members.size, max: GROUP_MAX, memeCd: Math.max(0, best.memeUntil - now), soundsPaused: addaSoundsPaused });
   if (best.history.length) send(c, { t: 'history', msgs: best.history }); // last 10 messages so the newcomer understands the chat
-  toRoom(best, { t: 'gsys', text: nick + ' joined' }, c);
+  const bouncing = rc && rc.times.length > 0 && (now - rc.times[rc.times.length - 1] < 60000);
+  if (!bouncing) toRoom(best, { t: 'gsys', text: nick + ' joined' }, c);
   toRoom(best, { t: 'gcount', n: best.members.size }); scheduleOnline();
 }
 function leaveGroup(c) {
   const r = c.room; if (!r) return;
+  const now = Date.now();
   c.room = null; r.members.delete(c); scheduleOnline();
+  // Keep post-leave report target for 10 minutes bound to internal uid
+  r.recentLeft.set(c.id, { tok: c.tok, ip: c.ip, nick: c.nick, at: now });
+  for (const [uid, info] of r.recentLeft) if (now - info.at > ADDA_POST_LEAVE_MS) r.recentLeft.delete(uid);
+  // Rejoin cooldown tracking
+  const rc = addaRejoins.get(c.tok) || { times: [], until: 0, msg: '' };
+  rc.times = rc.times.filter(t => now - t < 5 * 60 * 1000);
+  rc.times.push(now);
+  if (rc.times.length > 3) {
+    rc.until = now + ADDA_BOUNCE_CD_MS;
+    rc.msg = 'Too many rejoins. Please wait a few minutes.';
+  } else {
+    rc.until = now + ADDA_REJOIN_CD_MS;
+    rc.msg = 'Please wait 30 seconds before rejoining আড্ডাবাজি.';
+  }
+  addaRejoins.set(c.tok, rc);
+
   if (r.members.size === 0) rooms.delete(r.id);
-  else { toRoom(r, { t: 'gsys', text: c.nick + ' left' }); toRoom(r, { t: 'gcount', n: r.members.size }); }
+  else {
+    const quickLeave = now - c.joinedAt < 8000;
+    if (!quickLeave && rc.times.length <= 2) toRoom(r, { t: 'gsys', text: c.nick + ' left' });
+    toRoom(r, { t: 'gcount', n: r.members.size });
+  }
 }
 function leaveAll(c) { removeFromQueues(c); unpair(c); leaveGroup(c); }
 
@@ -447,7 +619,12 @@ setInterval(() => {
   for (const [k, h] of handshakes) if (now - h.t0 > 60000) handshakes.delete(k);
   for (const [k, m] of reports) { for (const [r, t] of m) if (now - t > REPORT_WINDOW) m.delete(r); if (!m.size) reports.delete(k); }
   for (const map of [photoLog, ipPhotoLog]) for (const [k, a] of map) { const f = a.filter(t => now - t < DAY_MS); if (f.length) map.set(k, f); else map.delete(k); }
-  for (const [id, r] of rooms) if (r.members.size === 0) rooms.delete(id);
+  for (const [id, r] of rooms) {
+    for (const [uid, info] of r.recentLeft) if (now - info.at > ADDA_POST_LEAVE_MS) r.recentLeft.delete(uid);
+    if (r.members.size === 0) rooms.delete(id);
+  }
+  for (const [id, r] of movieRooms) if (r.members.length === 0) { clearMoviePending(r); movieRooms.delete(id); }
+  for (const [k, rc] of addaRejoins) { rc.times = rc.times.filter(t => now - t < 5 * 60 * 1000); if (rc.until < now && !rc.times.length) addaRejoins.delete(k); }
 }, 5 * 60 * 1000);
 
 const recentTimes = (map, key) => { const now = Date.now(); const a = (map.get(key) || []).filter(t => now - t < DAY_MS); map.set(key, a); return a; };
@@ -457,11 +634,13 @@ wss.on('connection', (ws, req) => {
   ws.tok = 'ws' + ws.id;
   ws.ip = clientIp(req);
   ws.mode = 'bd';
-  ws.partner = null; ws.pair = null; ws.room = null; ws.nick = '';
+  ws.partner = null; ws.pair = null; ws.room = null; ws.movieRoom = null; ws.nick = '';
   ws.blocked = new Set(); ws.recent = new Map();
-  ws.hits = []; ws.isAlive = true;
+  ws.hits = []; ws.ytEvents = []; ws.isAlive = true;
   ws.lastAct = Date.now(); ws.lastText = 0; ws.lastVoice = 0; ws.joinedAt = 0; ws.last = null;
+  ws.lastAddaNorm = ''; ws.addaRepeat = 0;
   rollDay(); S.conn++; S.dayConn++;
+  if (wss.clients.size > S.peakOnlineToday) S.peakOnlineToday = wss.clients.size;
   connPerIp.set(ws.ip, (connPerIp.get(ws.ip) || 0) + 1);
   ws.on('pong', () => { ws.isAlive = true; });
   send(ws, { t: 'online', n: wss.clients.size, g: addaCount() }); scheduleOnline(); // the new person sees the exact number, including themselves
@@ -484,11 +663,15 @@ wss.on('connection', (ws, req) => {
       switch (m.t) {
         case 'hello':
           if (typeof m.tok === 'string' && /^[\w-]{8,64}$/.test(m.tok)) ws.tok = m.tok;
+          send(ws, { t: 'hello', uid: ws.id });
           if (isBanned(ws)) send(ws, { t: 'banned', until: banUntil(ws) });
           break;
         case 'find':
           if (isBanned(ws)) return send(ws, { t: 'banned', until: banUntil(ws) });
           if (ws.pair && now - ws.pair.t0 < SKIP_DELAY_MS) return; // Next works only after a short delay
+          if (ws.movieRoom && m.mode !== 'movie') {
+            // If someone in a Movie Room entered from a chat presses Skip, they go to normal chat queue
+          }
           leaveAll(ws);
           ws.mode = m.mode === 'movie' ? 'movie' : (m.mode === 'global' ? 'global' : 'bd');
           tryMatch(ws);
@@ -515,29 +698,42 @@ wss.on('connection', (ws, req) => {
           break;
         }
         case 'msg': {
-          if (!ws.room && !ws.partner) return;
-          const kind = m.kind, id = m.id, inRoom = !!ws.room;
+          if (!ws.room && !ws.partner && !ws.movieRoom) return;
+          const kind = m.kind, id = m.id, inRoom = !!ws.room, inMovie = !!ws.movieRoom;
           let body = m.body;
           if (typeof body !== 'string' || typeof id !== 'string' || id.length > 40) return;
           const deny = (reason) => send(ws, { t: 'denied', id, reason });
-          if (!inRoom && ws.pair && ws.pair.kind === 'movie' && kind !== 'text') return deny('movie'); // Movie Room is text only
+          if (inMovie && !ws.partner) return send(ws, { t: 'alone', id }); // alone in Movie Room
+          if (inMovie && kind !== 'text') return deny('movie'); // Movie Room is text only
           let dur = 0;
           if (kind === 'text') {
             if (body.length > TEXT_MAX) return deny('long');
-            if (!body.trim()) return;
-            if (now - ws.lastText < TEXT_GAP_MS) return deny('slow');
+            body = cleanText(body);
+            if (!body) {
+              if (m.body.length > 0) { rollDay(); S.blockedBlank++; return deny('blank'); }
+              return;
+            }
+            const gap = inRoom ? ADDA_TEXT_GAP_MS : TEXT_GAP_MS;
+            if (now - ws.lastText < gap) return deny('slow');
             ws.lastText = now;
-            if (hasLink(body)) return deny('link');
-            if (hasPhone(body)) return deny('phone');
+            if (inRoom) {
+              const norm = normalizeText(body);
+              if (ws.lastAddaNorm === norm) ws.addaRepeat++;
+              else { ws.lastAddaNorm = norm; ws.addaRepeat = 0; }
+              if (ws.addaRepeat >= 1) { rollDay(); S.blockedBlank++; return deny('duplicate'); }
+            }
+            if (hasLink(body)) { rollDay(); S.blockedLink++; return deny('link'); }
+            if (hasPhone(body)) { rollDay(); S.blockedPhone++; return deny('phone'); }
             if (hasBadWord(body)) { // never delivered. 3 strikes = 24 hour ban
+              rollDay(); S.blockedProfanity++;
               const sr = strikes.get(ws.tok) || { n: 0, t: now }; if (now - sr.t > 3600000) { sr.n = 0; } sr.n++; sr.t = now; strikes.set(ws.tok, sr);
               if (sr.n >= STRIKES_TO_BAN) { banUser(ws, '3-strike profanity'); return; }
               send(ws, { t: 'denied', id, reason: 'profanity', strikes: sr.n }); return;
             }
           } else if (kind === 'image') {
-            if (inRoom) return deny('group');                                          // no photos in Adda
+            if (inRoom || inMovie) return deny('group');                               // no photos in Adda or Movie Room
             if (!/^data:image\/(webp|jpeg|png);base64,/.test(body) || body.length > MEDIA_MAX_CHARS) return deny('size');
-            if (now - ws.pair.t0 < PHOTO_UNLOCK_MS && ws.pair.n < PHOTO_UNLOCK_MSGS) return deny('locked');
+            if (!ws.pair || (now - ws.pair.t0 < PHOTO_UNLOCK_MS && ws.pair.n < PHOTO_UNLOCK_MSGS)) return deny('locked');
             if (recentTimes(photoLog, ws.tok).length >= PHOTO_PER_DAY || recentTimes(ipPhotoLog, ws.ip).length >= PHOTO_IP_CAP) return deny('limit');
             photoLog.get(ws.tok).push(now); ipPhotoLog.get(ws.ip).push(now);
           } else if (kind === 'voice') {
@@ -565,7 +761,25 @@ wss.on('connection', (ws, req) => {
               ws.room.history.push({ id, kind: 'text', body, from: out.from, ts: now });
               if (ws.room.history.length > HISTORY_MAX) ws.room.history.shift();
             }
-          } else { send(ws.partner, out); if (ws.pair) ws.pair.n++; }
+          } else {
+            send(ws.partner, out);
+            if (ws.pair) {
+              ws.pair.n++;
+              const gs = ws.pair.game;
+              if (gs && !gs.offered && ws.pair.n >= gs.offerAt) {
+                gs.offered = true;
+                gs.g = pickRandomGame(gs.lastG);
+                send(ws, { t: 'game_offer', g: gs.g });
+                send(ws.partner, { t: 'game_offer', g: gs.g });
+              }
+              const mv = ws.pair.movie;
+              if (mv && !mv.offered && ws.pair.n >= 4 && now - ws.pair.t0 >= MOVIE_OFFER_MS) {
+                mv.offered = true;
+                send(ws, { t: 'movie_offer' });
+                send(ws.partner, { t: 'movie_offer' });
+              }
+            }
+          }
           send(ws, { t: 'ack', id });
           break;
         }
@@ -591,32 +805,164 @@ wss.on('connection', (ws, req) => {
           l.reported = true; addReport({ tok: l.tok, ip: l.ip }, ws.tok, m.reason);
           break;
         }
-        case 'game': { // 4 mini-games: tiny messages passed straight to the partner
-          if (!ws.partner || !ws.pair || ws.pair.kind === 'movie') return;
-          const a = m.a; if (!['ask', 'accept', 'decline', 'spin', 'q', 'pick', 'close'].includes(a)) return;
-          if (a === 'ask' && ws.pair.n < GAME_UNLOCK_MSGS) return;
-          const cl = (v, hi) => Math.max(0, Math.min(hi, v | 0));
-          const o = { t: 'game', a };
-          if (a === 'ask') o.g = ['td', 'wyr', 'tot', 'nhie'].includes(m.g) ? m.g : 'td';
-          if (a === 'spin') { o.r = m.r === 'D' ? 'D' : 'T'; o.q = cl(m.q, 199); }
-          if (a === 'q') o.q = Array.isArray(m.q) ? m.q.slice(0, 5).map(n => cl(n, 199)) : cl(m.q, 199);
-          if (a === 'pick') { o.v = m.v === 1 ? 1 : 0; o.r = cl(m.r, 4); }
-          send(ws.partner, o);
+        case 'game': { // 4 mini-games: server decides offer & authoritative starter state
+          if (!ws.partner || !ws.pair || ws.pair.kind !== 'chat') return;
+          const gs = ws.pair.game, a = m.a;
+          const cl = (v, lo, hi) => Math.max(lo, Math.min(hi, v | 0));
+          if (a === 'ask') {
+            if (!gs.offered || !gs.g) return;
+            if (gs.phase === 'idle') {
+              gs.phase = 'asking'; gs.asker = ws;
+              send(ws.partner, { t: 'game', a: 'ask', g: gs.g });
+            } else if (gs.phase === 'asking' && gs.asker !== ws) {
+              gs.phase = 'play'; gs.starter = gs.asker;
+              send(gs.starter, { t: 'game', a: 'go', g: gs.g, s: 1 });
+              send(ws, { t: 'game', a: 'go', g: gs.g, s: 0 });
+            }
+          } else if (a === 'accept') {
+            if (gs.phase !== 'asking' || gs.asker === ws) return;
+            gs.phase = 'play'; gs.starter = gs.asker;
+            send(gs.starter, { t: 'game', a: 'go', g: gs.g, s: 1 });
+            send(ws, { t: 'game', a: 'go', g: gs.g, s: 0 });
+          } else if (a === 'decline' || a === 'close') {
+            if (gs.phase === 'idle') return;
+            gs.lastG = gs.g; gs.g = null; gs.phase = 'idle'; gs.offered = false;
+            gs.asker = null; gs.starter = null;
+            gs.offerAt = ws.pair.n + 8 + Math.floor(Math.random() * 3);
+            send(ws, { t: 'game', a: 'end', reason: a });
+            send(ws.partner, { t: 'game', a: 'end', reason: a });
+          } else if (a === 'st') {
+            if (gs.phase !== 'play' || gs.starter !== ws) return;
+            const q = Array.isArray(m.q) ? m.q.slice(0, 5).map(n => cl(n, 0, 199)) : (m.q == null ? null : cl(m.q, 0, 199));
+            const out = {
+              t: 'game', a: 'st', g: gs.g,
+              r: cl(m.r, 0, 4),
+              turn: m.turn === 1 ? 1 : 0,
+              q,
+              sp: m.sp === 0 || m.sp === 1 ? m.sp : null,
+              op: m.op === 0 || m.op === 1 ? m.op : null,
+              rev: !!m.rev,
+              done: !!m.done,
+              mat: cl(m.mat, 0, 5),
+              spin: cl(m.spin, 0, 9999),
+              tdr: m.tdr === 'T' || m.tdr === 'D' ? m.tdr : null,
+              tdq: m.tdq == null ? null : cl(m.tdq, 0, 99),
+              tdw: m.tdw === 0 || m.tdw === 1 ? m.tdw : null,
+              d: cl(m.d == null ? 250 : m.d, 0, 400)
+            };
+            send(ws.partner, out);
+          } else if (a === 'int') {
+            if (gs.phase !== 'play' || gs.starter === ws) return;
+            if (!['pick', 'spin', 'next', 'sync'].includes(m.k)) return;
+            const out = { t: 'game', a: 'int', k: m.k };
+            if (m.k === 'pick') {
+              out.v = m.v === 1 ? 1 : 0;
+              out.r = cl(m.r, 0, 4);
+              if (m.qid != null) out.qid = cl(m.qid, 0, 199);
+            }
+            send(gs.starter, out);
+          }
+          break;
+        }
+        case 'movie_ask': {
+          if (!ws.partner || !ws.pair || ws.pair.kind !== 'chat') return;
+          const mv = ws.pair.movie;
+          if (!mv.offered || mv.declined || ws.pair.game.phase !== 'idle') return;
+          if (!mv.asker) {
+            mv.asker = ws;
+            send(ws.partner, { t: 'movie_ask' });
+          } else if (mv.asker !== ws) {
+            convertPairToMovieRoom(mv.asker, ws);
+          }
+          break;
+        }
+        case 'movie_answer': {
+          if (!ws.partner || !ws.pair || ws.pair.kind !== 'chat') return;
+          const mv = ws.pair.movie;
+          if (!mv.asker || mv.asker === ws) return;
+          if (m.ok) {
+            convertPairToMovieRoom(mv.asker, ws);
+          } else {
+            mv.declined = true;
+            const asker = mv.asker;
+            mv.asker = null;
+            send(asker, { t: 'movie_no' });
+          }
+          break;
+        }
+        case 'yt_ask': {
+          const r = ws.movieRoom; if (!r || typeof m.v !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(m.v)) return;
+          if (r.members.length === 1 || !r.state.videoId) {
+            clearMoviePending(r);
+            r.state = { videoId: m.v, time: 0, playing: true, updatedAt: now };
+            if (ws.partner) send(ws.partner, { t: 'yt_load', v: m.v });
+            send(ws, { t: 'yt_load', v: m.v });
+            return;
+          }
+          clearMoviePending(r);
+          r.pending = {
+            v: m.v,
+            requester: ws,
+            timer: setTimeout(() => { r.pending = null; }, 30000)
+          };
+          if (ws.partner) send(ws.partner, { t: 'yt_ask', v: m.v });
+          break;
+        }
+        case 'yt_allow': {
+          const r = ws.movieRoom; if (!r || !r.pending || r.pending.requester === ws) return;
+          const v = r.pending.v;
+          clearMoviePending(r);
+          r.state = { videoId: v, time: 0, playing: true, updatedAt: now };
+          for (const mem of r.members) send(mem, { t: 'yt_load', v });
+          break;
+        }
+        case 'yt_deny': {
+          const r = ws.movieRoom; if (!r || !r.pending || r.pending.requester === ws) return;
+          const req = r.pending.requester;
+          clearMoviePending(r);
+          send(req, { t: 'yt_deny' });
           break;
         }
         case 'yt_load':
         case 'yt_play':
         case 'yt_pause':
-        case 'yt_seek': { // Movie Room: only the video id and the time are passed on, the video itself never touches our server
-          if (!ws.partner || !ws.pair || ws.pair.kind !== 'movie') return;
-          const o = { t: m.t };
-          if (m.t === 'yt_load') { if (typeof m.v !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(m.v)) return; o.v = m.v; }
-          else { const ts = +m.ts; if (!isFinite(ts) || ts < 0 || ts > 259200) return; if (now - (ws.lastYt || 0) < 120) return; ws.lastYt = now; o.ts = Math.round(ts * 10) / 10; }
-          send(ws.partner, o);
+        case 'yt_seek':
+        case 'yt_hb': { // Movie Room: persistent state + rate guard + host heartbeat
+          const r = ws.movieRoom; if (!r) return;
+          if (m.t === 'yt_load') {
+            if (typeof m.v !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(m.v)) return;
+            // Server enforces: with 2 people and an existing video, direct yt_load is ignored (must use yt_ask)
+            if (r.members.length === 2 && r.state.videoId) return;
+            clearMoviePending(r);
+            r.state = { videoId: m.v, time: 0, playing: true, updatedAt: now };
+            if (ws.partner) send(ws.partner, { t: 'yt_load', v: m.v });
+            return;
+          }
+          const ts = +m.ts; if (!isFinite(ts) || ts < 0 || ts > 259200) return;
+          const cleanTs = Math.round(ts * 10) / 10;
+          if (m.t === 'yt_hb') {
+            if (ws.id !== roomHostUid(r) || !r.state.videoId) return;
+            r.state.time = cleanTs; r.state.updatedAt = now;
+            if (ws.partner) send(ws.partner, { t: 'yt_hb', ts: cleanTs });
+            return;
+          }
+          // Rate guard: >5 control events in 5s from one phone -> ignore & send authoritative state
+          ws.ytEvents = ws.ytEvents.filter(t => now - t < 5000);
+          if (ws.ytEvents.length >= 5) {
+            return send(ws, { t: 'yt_state', slow: 1, videoId: r.state.videoId, time: currentRoomTime(r), playing: r.state.playing });
+          }
+          ws.ytEvents.push(now);
+          if (now - (ws.lastYt || 0) < 120) return;
+          ws.lastYt = now;
+          if (m.t === 'yt_play') { r.state.playing = true; r.state.time = cleanTs; r.state.updatedAt = now; }
+          else if (m.t === 'yt_pause') { r.state.playing = false; r.state.time = cleanTs; r.state.updatedAt = now; }
+          else if (m.t === 'yt_seek') { r.state.time = cleanTs; r.state.updatedAt = now; }
+          if (ws.partner) send(ws.partner, { t: m.t, ts: cleanTs });
           break;
         }
         case 'meme_sfx': { // Adda meme sound: only an id travels, the room has one shared 15 second cooldown
           const r = ws.room; if (!r || typeof m.id !== 'string' || !MEME_IDS.has(m.id)) return;
+          if (addaSoundsPaused) return send(ws, { t: 'meme_paused' });
           if (now < r.memeUntil) return send(ws, { t: 'meme_cd', ms: r.memeUntil - now });
           r.memeUntil = now + MEME_CD_MS;
           const o = JSON.stringify({ t: 'meme_sfx', id: m.id, nick: ws.nick, cd: MEME_CD_MS });
@@ -633,9 +979,11 @@ wss.on('connection', (ws, req) => {
           }
           break;
         }
-        case 'greport': { // report one person inside an Adda room
+        case 'greport': { // report one person inside an Adda room (including recently left, bound to uid)
           if (!ws.room) return;
-          for (const t of ws.room.members) if (t.id === m.uid) { addReport(t, ws.tok, m.reason); break; }
+          for (const t of ws.room.members) if (t.id === m.uid) { addReport(t, ws.tok, m.reason); return; }
+          const left = ws.room.recentLeft && ws.room.recentLeft.get(m.uid);
+          if (left && now - left.at <= ADDA_POST_LEAVE_MS) addReport({ tok: left.tok, ip: left.ip }, ws.tok, m.reason);
           break;
         }
       }
@@ -650,11 +998,17 @@ wss.on('connection', (ws, req) => {
 });
 
 // keep connections alive, drop dead ones, and disconnect people who are idle for 5 minutes
+// (exempt Movie Room users while video is playing; paused/empty Movie Rooms clean up after 25 minutes)
 setInterval(() => {
   const now = Date.now();
   wss.clients.forEach(c => {
     if (!c.isAlive) return c.terminate();
     c.isAlive = false; c.ping();
+    if (c.movieRoom) {
+      if (c.movieRoom.state.playing) return;
+      if (now - c.lastAct > MOVIE_IDLE_MS) { send(c, { t: 'idle' }); c.close(4001, 'idle'); }
+      return;
+    }
     if (now - c.lastAct > IDLE_MS) { send(c, { t: 'idle' }); c.close(4001, 'idle'); }
   });
 }, Math.min(30000, Math.max(500, IDLE_MS / 2)));

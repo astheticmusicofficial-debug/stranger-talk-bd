@@ -57,4 +57,17 @@ NEW IN v3.4
   Slim game card (4 games: Truth & Dare, Would You Rather, This or That, Never Have I Ever), Watch Together (YouTube Movie Room for 2),
   instant online counter below 200 people, admin panel address works with or without the last slash.
   Note: the Referrer-Policy is now strict-origin-when-cross-origin (YouTube players need to see your site name) and the security policy allows YouTube.
-  Upload these changed files: server.js, public/index.html, public/style.css, public/app.js, public/terms.html, public/privacy.html, README.txt
+
+NEW IN v3.5
+  - Server-authoritative games: same game offered to both phones at the same instant after 10 messages (re-offered after 8-10 messages),
+    authoritative starter state snapshots, bigger dark-green game card with keyboard auto-minimise on touch devices.
+  - Watch Together invite inside normal 1-on-1 chat after 60s and 4 messages.
+  - Persistent Movie Rooms (2 seats, seat reuse, mid-video join sync, 5-min idle exemption while playing, new video permission,
+    rate guard, host drift heartbeat, autoplay-blocked mute/tap-to-play fix).
+  - Shared text rules (public/rules.js): spelled-out & mixed numbers (7+ digits), link tricks, invisible/blank/tall spam blocker,
+    upgraded profanity/violence/sexual filter (badwords.json).
+  - Voice notes converted to MP3 (22.05 kHz mono 24 kbps) in-browser via public/vendor/lame.min.js (LGPL, see public/vendor/lamejs-LICENSE.txt).
+  - Adda: 20 unique animal emoji names, own name visible, post-leave report (10 min), 30s/5m rejoin cooldown, 8 meme sounds.
+  - Admin panel: Movie Room stats, Peak Online, Queue counts, Safety blocked stats, Clear Adda History & Pause/Resume Adda Sounds.
+  Upload these changed/new files: server.js, badwords.json, README.txt, admin/admin.html, admin/admin.js,
+  public/index.html, public/style.css, public/app.js, public/rules.js, public/sounds/ (3 new mp3s), public/vendor/lame.min.js + lamejs-LICENSE.txt.
