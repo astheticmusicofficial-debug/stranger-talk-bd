@@ -717,12 +717,10 @@ async function startRec() {
     const wave = makeWave(samples), dur = recDur;
     if (recCancelled || dur < .6 || !chunks.length) return;
     const rawBlob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
-    toast('Preparing voice note...', 4000);
-    let finalBlob = rawBlob;
-    try { finalBlob = await blobToMp3(rawBlob); } catch { finalBlob = rawBlob; }
+    
     const fr = new FileReader();
     fr.onload = () => { if (fr.result.length > LIM.mediaMax) return toast('That voice note is too big. Please record a shorter one.'); lastVoiceAt = Date.now(); deliver('voice', fr.result, dur, wave); };
-    fr.readAsDataURL(blob);
+    fr.readAsDataURL(rawBlob);
   };
   try { // listen to the mic level: used for the live waveform and the shape of the sent message
     actx = new (window.AudioContext || window.webkitAudioContext)();
