@@ -25,10 +25,29 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:7px 4px;b
 <div id="dash">
   <h2>Live now (real people)</h2>
   <div class="grid">
-    <div class="card"><div class="n" id="s_online">-</div><div class="l">Online users</div></div>
+    <div class="card"><div class="n" id="s_online">-</div><div class="l">Online users (Peak today: <b id="s_peak">-</b>)</div></div>
     <div class="card"><div class="n" id="s_adda">-</div><div class="l">In Adda group</div></div>
     <div class="card"><div class="n" id="s_chats">-</div><div class="l">Active 1-on-1 chats</div></div>
     <div class="card"><div class="n" id="s_bans">-</div><div class="l">Active 24h bans</div></div>
+  </div>
+  <h2>Movie Rooms &amp; Queues</h2>
+  <div class="grid">
+    <div class="card"><div class="n" id="s_mv_rooms">-</div><div class="l">Active Movie Rooms (<b id="s_mv_in">-</b> users)</div></div>
+    <div class="card"><div class="n" id="s_mv_sess">-</div><div class="l">Movie sessions today / boot</div></div>
+    <div class="card"><div class="n" id="s_q">-</div><div class="l">Waiting in Queue (bd / global / movie)</div></div>
+    <div class="card"><div class="n" id="s_rejoin_cd">-</div><div class="l">Active Adda re-join cooldowns</div></div>
+  </div>
+  <h2>Safety stats (today)</h2>
+  <div class="grid">
+    <div class="card"><div class="n" id="s_blk_prof">-</div><div class="l">Blocked: profanity</div></div>
+    <div class="card"><div class="n" id="s_blk_blank">-</div><div class="l">Blocked: blank / flood spam</div></div>
+    <div class="card"><div class="n" id="s_blk_link">-</div><div class="l">Blocked: links</div></div>
+    <div class="card"><div class="n" id="s_blk_phone">-</div><div class="l">Blocked: phone numbers</div></div>
+  </div>
+  <h2>Adda quick controls</h2>
+  <div class="card" style="display:flex;gap:10px;flex-wrap:wrap">
+    <button class="d" id="btnClearAdda">Clear Adda History</button>
+    <button class="s" id="btnToggleSounds">Pause Adda Sounds</button>
   </div>
   <h2>Visits and chats</h2>
   <div class="grid">

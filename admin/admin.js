@@ -18,7 +18,17 @@
 
   async function refresh() {
     let d; try { d = await api('/api/stats'); } catch { return; }
-    $('#s_online').textContent = d.realOnline; $('#s_adda').textContent = d.adda; $('#s_chats').textContent = d.chats1on1; $('#s_bans').textContent = d.activeBans;
+    $('#s_online').textContent = d.realOnline; $('#s_peak').textContent = d.peakOnlineToday;
+    $('#s_adda').textContent = d.adda; $('#s_chats').textContent = d.chats1on1; $('#s_bans').textContent = d.activeBans;
+    $('#s_mv_rooms').textContent = d.activeMovieRooms; $('#s_mv_in').textContent = d.inMovieRooms;
+    $('#s_mv_sess').textContent = d.movieSessions.today + ' / ' + d.movieSessions.boot;
+    $('#s_q').textContent = d.queues.bd + ' / ' + d.queues.global + ' / ' + d.queues.movie;
+    $('#s_rejoin_cd').textContent = d.activeRejoinCooldowns;
+    $('#s_blk_prof').textContent = d.blockedToday.profanity;
+    $('#s_blk_blank').textContent = d.blockedToday.blank;
+    $('#s_blk_link').textContent = d.blockedToday.link;
+    $('#s_blk_phone').textContent = d.blockedToday.phone;
+    $('#btnToggleSounds').textContent = d.addaSoundsPaused ? 'Resume Adda Sounds' : 'Pause Adda Sounds';
     $('#s_conn_t').textContent = d.connections.today; $('#s_conn_b').textContent = d.connections.boot;
     $('#s_ch_t').textContent = d.chatsStarted.today; $('#s_ch_b').textContent = d.chatsStarted.boot;
     $('#s_meta').textContent = 'Reports today: ' + d.reportsToday + ' · Server running for ' + Math.round(d.uptimeMin) + ' min · numbers are in memory and reset when the server restarts';
@@ -44,5 +54,7 @@
   $('#go').onclick = login;
   $('#pw').addEventListener('keydown', e => { if (e.key === 'Enter') login(); });
   $('#out').onclick = async () => { await fetch(base + '/logout', { method: 'POST', headers: hdr }); showLogin(); };
+  $('#btnClearAdda').onclick = async () => { const b = $('#btnClearAdda'); b.disabled = true; await api('/api/adda/clear', {}); b.disabled = false; refresh(); };
+  $('#btnToggleSounds').onclick = async () => { const b = $('#btnToggleSounds'); b.disabled = true; await api('/api/adda/sounds', {}); b.disabled = false; refresh(); };
   fetch(base + '/api/stats', { headers: hdr, cache: 'no-store' }).then(r => { if (r.ok) showDash(); });
 })();
