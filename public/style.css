@@ -53,10 +53,10 @@ h1{font-size:30px;line-height:1.15;margin:22px 0 6px;letter-spacing:-.5px}
 .row{display:flex;position:relative;transition:transform .15s}
 .row.mine{justify-content:flex-end}
 .row.has-r{margin-bottom:12px}
-.bubble{position:relative;max-width:82%;padding:6px 8px 5px 9px;border-radius:9px;box-shadow:0 1px 1px #0002;background:var(--in);word-wrap:break-word;overflow-wrap:anywhere;min-width:64px}
+.bubble{position:relative;max-width:82%;padding:6px 8px 5px 9px;border-radius:9px;box-shadow:0 1px 1px #0002;background:var(--in);word-wrap:break-word;overflow-wrap:anywhere;word-break:break-word;min-width:64px}
 .mine .bubble{background:var(--out);border-top-right-radius:2px}
 .theirs .bubble{border-top-left-radius:2px}
-.txt{white-space:pre-wrap;font-size:15.5px;line-height:1.35}
+.txt{white-space:pre-wrap;font-size:15.5px;line-height:1.35;overflow-wrap:anywhere;word-break:break-word}
 .meta{float:right;margin:6px 0 -2px 10px;font-size:11px;color:var(--sub);display:flex;align-items:center;gap:3px;height:15px}
 .tick{color:#8696a0;font-size:13px;letter-spacing:-3px}
 .more{position:absolute;top:2px;right:4px;width:22px;height:22px;border-radius:50%;background:inherit;color:var(--sub);font-size:14px;display:none;place-items:center;z-index:2}
@@ -277,19 +277,29 @@ body.demo .theme{top:26px}
 .sendbtn.vlock{opacity:.55}
 #chat:not(.group) #memeBtn,#chat:not(.group) #muteBtn{display:none}
 
-/* v3.4: slim game card */
-.gcard{background:var(--in);border-bottom:1px solid var(--line);padding:4px 10px 5px;box-shadow:0 2px 6px #0002;position:relative;z-index:3}
-.gc-row{display:flex;align-items:center;gap:6px;min-height:28px}
-.gc-pill{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:800;font-size:12.5px;background:linear-gradient(90deg,#00a88433,#25d36633);border:1px solid #25d36666;border-radius:99px;padding:5px 10px;animation:pillpulse 2.6s infinite}
-@keyframes pillpulse{0%,100%{box-shadow:0 0 0 0 #25d36600}50%{box-shadow:0 0 8px 1px #25d36688}}
-.gc-acts{display:flex;gap:5px;flex:none}
-.gc-btn{background:var(--g);color:#fff;font-weight:800;font-size:12.5px;padding:6px 11px;border-radius:99px;max-width:96px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.gc-btn.sel{background:#25d366;outline:2px solid #fff8}.gc-btn:disabled{opacity:.55}
-.gc-min,.gc-x{width:26px;height:26px;border-radius:50%;font-size:14px;color:var(--sub);flex:none}
-.gc-text{font-size:12.5px;line-height:1.28;max-height:2.56em;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;margin-top:2px}
-.gcard.min .gc-text{display:none}.gcard.min{padding-bottom:3px}
-/* v3.4: Movie Room */
-.moviebox{height:35dvh;min-height:200px;max-height:340px;display:flex;flex-direction:column;background:#000;flex:none}
+/* v3.5: Watch Together home button */
+.cta.movie{background:linear-gradient(135deg,#009c7c,#25d366);color:#fff;margin-top:10px;padding:13px 22px;box-shadow:0 6px 18px #00a88455}
+.mv-btn-top{display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.new-tag{background:#ffcf33;color:#111b21;font-size:10px;font-weight:800;padding:2px 6px;border-radius:99px;letter-spacing:.3px;vertical-align:middle}
+.cta.movie small{display:block;font-size:12px;font-weight:500;opacity:.92;margin-top:2px}
+
+/* v3.5: Bigger dark-green Game Card */
+.gcard{background:linear-gradient(135deg,#0b3d33,#115748);color:#e9edef;border-bottom:1px solid #25d36644;padding:9px 12px 10px;box-shadow:0 3px 10px #0003;position:relative;z-index:3;min-height:110px;max-height:175px;display:flex;flex-direction:column;justify-content:space-between}
+.gc-row{display:flex;align-items:center;gap:6px;min-height:26px}
+.gc-title{font-weight:800;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#fff}
+.gc-status{flex:1;min-width:0;text-align:right;font-size:11.5px;font-weight:700;color:#b2f5ea;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gc-body{display:flex;flex-direction:column;gap:8px;margin-top:6px}
+.gc-text{font-size:15.5px;font-weight:600;line-height:1.35;color:#fff;overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
+.gc-acts{display:flex;gap:8px;flex-wrap:nowrap}
+.gc-btn{background:#25d366;color:#0b141a;font-weight:800;font-size:13.5px;min-height:44px;padding:8px 12px;border-radius:12px;flex:1;min-width:0;line-height:1.2;display:flex;align-items:center;justify-content:center;text-align:center;box-shadow:0 2px 6px #0003}
+.gc-btn.sel{background:#fff;color:#008069;outline:2px solid #25d366}
+.gc-btn:disabled{opacity:.65}
+.gc-min,.gc-x{width:28px;height:28px;border-radius:50%;font-size:15px;color:#cfd8dc;flex:none;display:grid;place-items:center;background:#ffffff14}
+.gcard.min{min-height:0;padding:6px 12px}
+.gcard.min .gc-body{display:none}
+
+/* v3.5: Movie Room */
+.moviebox{height:35dvh;min-height:200px;max-height:360px;display:flex;flex-direction:column;background:#000;flex:none}
 .mv-bar{display:flex;gap:6px;padding:6px;background:var(--in)}
 .mv-bar input{flex:1;min-width:0;border:0;outline:0;border-radius:99px;padding:8px 12px;font:inherit;font-size:14px;background:#fff;color:#111}
 [data-theme=dark] .mv-bar input{background:#2a3942;color:#e9edef}
@@ -297,5 +307,17 @@ body.demo .theme{top:26px}
 .mv-player{position:relative;flex:1;min-height:0;background:#000}
 .mv-host,.mv-host iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
 .mv-msg{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:#cfd8dc;padding:14px;font-size:13.5px;line-height:1.5;pointer-events:none}
-.mv-hint{position:absolute;left:50%;bottom:8px;transform:translateX(-50%);background:#000c;color:#fff;font-size:12.5px;padding:6px 12px;border-radius:99px;z-index:5;white-space:nowrap}
+.mv-hint{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#000d;color:#fff;font-size:14px;font-weight:700;padding:12px 18px;border-radius:99px;z-index:5;white-space:nowrap;border:1.5px solid #25d366;box-shadow:0 4px 16px #0008}
+.mv-gone{display:flex;align-items:center;justify-content:space-between;gap:8px;background:#202c33;color:#e9edef;padding:6px 10px;font-size:12.5px;border-top:1px solid #2a3942}
+.mv-gone .repbtn{padding:6px 12px;font-size:12px;flex:none}
+
+/* Small screens (320px - 360px): keep mic/send/camera/skip always visible */
+@media(max-width:360px){
+  .bar{gap:4px;padding:6px}
+  .skip{min-width:52px;padding:0 10px;font-size:13px;height:42px}
+  .field{padding:2px 2px 2px 10px;min-height:42px}
+  .field .ib{width:34px;height:38px}
+  .sendbtn{width:42px;height:42px}
+  .memebtn{width:34px;height:42px;font-size:20px}
+}
 #chat.movie #photoBtn,#chat.movie #gameBtn{display:none}

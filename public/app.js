@@ -15,17 +15,10 @@ let findMode = 'bd', inMovie = false, groupJoinedAt = 0, lastTextAt = 0, lastVoi
 let tok = store.get('tok', null);
 if (typeof tok !== 'string' || tok.length < 8) { tok = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : 'd' + Math.random().toString(36).slice(2) + Date.now().toString(36); store.set('tok', tok); }
 
-/* ---------- links are not allowed ---------- */
-const LINK_RE = /(?:https?:\/\/|ftp:\/\/|www\.)\S+|\b(?:t\.me|wa\.me|bit\.ly|tinyurl\.com)\/?\S*|\b[\w-]+(?:\.[\w-]+)*\.(?:com|net|org|xyz|online|bd|site|link|app|info|store|shop|click|top|live|chat|gg|ly|io|me|co|tv|page|dev|cc|ru|pk)\b(?:\/\S*)?|\b\w+\s*(?:\(dot\)|\[dot\]|\sdot\s)\s*(?:com|net|org|xyz|online|bd)\b/gi;
-const hasLink = t => { LINK_RE.lastIndex = 0; return LINK_RE.test(t); };
-const stripLinks = t => t.replace(LINK_RE, '');
+const { hasLink, stripLinks, hasPhone, cleanText } = window.STBRules;
 let linkToastAt = 0;
 function linkWarn() { const n = Date.now(); if (n - linkToastAt > 2500) { linkToastAt = n; toast('Links are not allowed here'); } }
-/* ---------- phone numbers are not allowed (English, Bengali and mixed digits, with any separators) ---------- */
 const LIM = { text: 400, textGap: 800, voice1: 30, voiceGroup: 20, voiceGap: 5000, photoPerDay: 1, unlockMs: 30000, unlockMsgs: 5, skipDelay: 2500, domMax: 100, mediaMax: 135000 };
-const toAscii = t => t.normalize('NFKC').replace(/[\u09E6-\u09EF]/g, d => String(d.charCodeAt(0) - 0x09E6)).replace(/[\u0660-\u0669]/g, d => String(d.charCodeAt(0) - 0x0660));
-const PHONE_RE = /[+(]?\d(?:[\s\-.()\/_]*\d){6,}/;
-const hasPhone = t => PHONE_RE.test(toAscii(t));
 let phoneToastAt = 0;
 function phoneWarn() { const n = Date.now(); if (n - phoneToastAt > 2500) { phoneToastAt = n; toast('Phone numbers are not allowed here'); } }
 const msgs = new Map(); // id -> {el, kind, preview, mine, reacts:{me,them}}
@@ -96,7 +89,7 @@ function openOptions() {
 function paintOnline() {
   if (shown !== online) { shown += Math.sign(online - shown) * Math.max(1, Math.floor(Math.abs(online - shown) / 6)); if (Math.abs(online - shown) < 1) shown = online; }
   $$('.oc').forEach(e => e.textContent = shown.toLocaleString());
-  const ot = $('#onlTxt'); if (ot) ot.textContent = inGroup ? `${gcount}/${GROUP_MAX} in this room` : `${shown.toLocaleString()} online`;
+  const ot = $('#onlTxt'); if (ot) ot.textContent = inGroup ? `${gcount}/${GROUP_MAX} in this room • You: ${myNick}` : `${shown.toLocaleString()} online`;
 }
 setInterval(paintOnline, 120);
 
@@ -127,18 +120,32 @@ function waitForSlot() {
 function ensureSocket() { autoReconnect = true; if (!ws || ws.readyState > 1) connect(); }
 function handle(m) {
   switch (m.t) {
+    case 'hello': myUid = m.uid || myUid; break;
     case 'online': if (!DEMO) { online = m.n; addaN = m.g || 0; if (!shown) shown = m.n; paintAdda(); } break;
     case 'waiting': show('search'); break;
-    case 'matched': if (!DEMO || m.kind === 'movie') startChat(m.kind); break;
-    case 'yt_load': case 'yt_play': case 'yt_pause': case 'yt_seek': onYt(m); break;
+    case 'matched': if (!DEMO || m.kind === 'movie') startChat(m.kind, m); break;
+    case 'to_movie': onToMovie(m); break;
+    case 'movie_offer': onMovieOffer(); break;
+    case 'movie_ask': onMovieAsk(); break;
+    case 'movie_no': onMovieNo(); break;
+    case 'mv_joined': onMvJoined(m); break;
+    case 'mv_partner_left': onMvPartnerLeft(m); break;
+    case 'alone': toast('Nobody else is in the room yet'); break;
+    case 'yt_ask': onYtAsk(m); break;
+    case 'yt_deny': toast('Stranger wants to keep watching the current video'); break;
+    case 'yt_load': case 'yt_play': case 'yt_pause': case 'yt_seek': case 'yt_state': case 'yt_hb': onYt(m); break;
     case 'banned': showBan(m.until); break;
     case 'joined': startGroup(m); break;
-    case 'gcount': gcount = m.n; break;
+    case 'adda_cd': wantGroup = false; show('home'); toast(m.msg || 'Please wait before rejoining আড্ডাবাজি.', 4000); break;
+    case 'adda_sounds': addaSoundsPaused = !!m.paused; toast(addaSoundsPaused ? 'Adda meme sounds paused by admin' : 'Adda meme sounds resumed'); break;
+    case 'meme_paused': toast('Meme sounds are currently paused by admin'); break;
+    case 'gcount': gcount = m.n; paintOnline(); break;
     case 'gsys': sysChip(m.text); break;
     case 'history': showHistory(m.msgs); break;
     case 'meme_sfx': onMeme(m); break;
     case 'meme_cd': memeUntil = Date.now() + m.ms; paintMemeCd(); toast('Someone just played a sound. Wait a moment.'); break;
     case 'voice_removed': removeMsg(m.id); sysChip('A voice note was removed after reports'); break;
+    case 'game_offer': onGameOffer(m); break;
     case 'game': onGame(m); break;
     case 'greset': resetGroupView(); break;
     case 'denied': handleDenied(m); break;
@@ -163,7 +170,7 @@ function showHistory(list) {
   list.forEach(h => addMsg({ id: 'h' + h.id, kind: 'text', body: String(h.body), ts: h.ts, from: h.from, reply: null }, false));
 }
 function resetGroupView() { $$('#msgs .row').forEach(e => removeMsg(e.dataset.id)); sysChip('🌅 Daily reset at 12:00 PM (Bangladesh time). Adda is fresh!'); }
-const DENY_TXT = { movie: 'Movie Room is text only', phone: 'Phone numbers are not allowed', link: 'Links are not allowed', slow: 'Please slow down a little', long: 'That is too long', size: 'That file is too big', locked: 'Photos unlock after 30 seconds or 5 messages', limit: 'You can send 1 photo per day', group: 'Photos are not allowed in আড্ডাবাজি', cooldown: 'Wait a few seconds before the next voice note', vlocked: 'Voice unlocks 30 seconds after you join আড্ডাবাজি', profanity: 'Please keep it respectful' };
+const DENY_TXT = { movie: 'Movie Room is text only', phone: 'Phone numbers are not allowed', link: 'Links are not allowed', slow: 'Please slow down a little', long: 'That is too long', size: 'That file is too big', locked: 'Photos unlock after 30 seconds or 5 messages', limit: 'You can send 1 photo per day', group: 'Photos are not allowed in আড্ডাবাজি', cooldown: 'Wait a few seconds before the next voice note', vlocked: 'Voice unlocks 30 seconds after you join আড্ডাবাজি', profanity: 'Please keep it respectful', blank: 'Message cannot be empty', duplicate: 'Please do not repeat the same message' };
 function handleDenied(m) {
   removeMsg(m.id);
   if (m.reason === 'profanity') return toast('Please keep it respectful. Warning ' + (m.strikes || 1) + ' of 3. At 3 you are banned for 24 hours.', 4500);
@@ -171,19 +178,19 @@ function handleDenied(m) {
 }
 function exitGroupUI() { inGroup = false; $('#chat').classList.remove('group'); $('#whoName').textContent = 'Stranger'; $('#memeBtn').hidden = true; $('#muteBtn').hidden = true; closeTray(); }
 function findNew(kind) {
-  const k = kind || (lastKind === 'movie' ? 'movie' : 'chat'); // skip / find new keep the same kind of room
+  const k = kind || ((lastKind === 'movie' && !mvFromChat) ? 'movie' : 'chat'); // if entered Movie Room from chat, Skip goes back to normal chat
   wantMatch = true; wantGroup = false; inChat = false; demoN = 0; lastKind = k; findMode = k === 'movie' ? 'movie' : mode; exitGroupUI(); exitMovieUI();
   $('#searchTitle').textContent = k === 'movie' ? 'Finding a movie buddy…' : 'Looking for a stranger…';
   if (!DEMO || k === 'movie') { ensureSocket(); send({ t: 'find', mode: findMode }); }
   show('search');
   if (DEMO && k !== 'movie') setTimeout(() => { if (wantMatch && !inChat) startChat(); }, 1500 + Math.random() * 1000);
 }
-function startChat(kind) {
-  unseen.clear(); matchAt = Date.now(); exchanged = 0; gameReset(); gameInit();
+function startChat(kind, meta) {
+  unseen.clear(); matchAt = Date.now(); exchanged = 0; gameReset(); gameInit(); movieInviteReset();
   inChat = true; disarmSkip(); exitGroupUI();
-  inMovie = kind === 'movie'; lastKind = inMovie ? 'movie' : 'chat';
+  inMovie = kind === 'movie'; lastKind = inMovie ? 'movie' : 'chat'; mvFromChat = false;
   $('#chat').classList.toggle('movie', inMovie);
-  if (inMovie) enterMovieUI(); else exitMovieUI();
+  if (inMovie) enterMovieUI(meta); else exitMovieUI();
   $('#warnChip').textContent = inMovie ? '🎬 Movie Room for two. Paste a YouTube link above and press Play. Text chat only. Never share money, OTPs or passwords.' : '🔒 You are chatting with a real stranger. Chats are temporary and deleted when you leave. Never share money, OTPs or passwords.';
   $$('#msgs .row, #msgs .chip:not(:nth-child(-n+2))').forEach(e => e.remove());
   clearMsgs(); setReply(null); typingUI(false);
@@ -197,7 +204,7 @@ function startChat(kind) {
 function partnerGone(text, canReport) {
   inChat = false; disarmSkip(); typingUI(false);
   $('#newBtn').textContent = lastKind === 'group' ? 'Rejoin আড্ডাবাজি' : 'Find a new stranger';
-  gameReset(); closeTray();
+  gameReset(); movieInviteReset(); closeTray();
   exitMovieUI();
   const rb = $('#reportLastBtn'); rb.hidden = !(canReport && (lastKind === 'chat' || lastKind === 'movie')); rb.disabled = false; rb.textContent = '🚩 Report';
   paintAdda();
@@ -216,11 +223,12 @@ function joinGroup() {
 }
 function startGroup(m) {
   inGroup = true; wantGroup = false; inChat = true; lastKind = 'group'; myNick = m.nick; myUid = m.uid; gcount = m.count; disarmSkip();
-  groupJoinedAt = Date.now(); memeUntil = Date.now() + (m.memeCd || 0); gameReset(); $('#memeBtn').hidden = false; $('#muteBtn').hidden = false; paintMute(); paintMemeCd();
+  addaSoundsPaused = !!m.soundsPaused;
+  groupJoinedAt = Date.now(); memeUntil = Date.now() + (m.memeCd || 0); gameReset(); movieInviteReset(); $('#memeBtn').hidden = false; $('#muteBtn').hidden = false; paintMute(); paintMemeCd();
   $$('#msgs .row, #msgs .chip:not(:nth-child(-n+2))').forEach(e => e.remove());
   clearMsgs(); setReply(null); typingUI(false);
   $('#gone').classList.remove('on'); $('#inputWrap').style.display = '';
-  $('#chat').classList.add('group'); $('#whoName').textContent = 'আড্ডাবাজি'; setStatus('');
+  $('#chat').classList.add('group'); $('#whoName').textContent = 'আড্ডাবাজি'; setStatus(''); paintOnline();
   $('#warnChip').textContent = `👥 You are ${m.nick}. Up to ${m.max || GROUP_MAX} people chat here. Be kind. No links, no spam. Never share money, OTPs or passwords.`;
   $('#inp').value = ''; grow(); toggleSend(); updatePhotoBadge(); show('chat'); sndMatch();
   if (navigator.vibrate) navigator.vibrate(60);
@@ -292,9 +300,10 @@ function addMsg({ id, kind, body, dur, wave, reply, ts, from }, mine) {
   row.className = 'row ' + (mine ? 'mine' : 'theirs');
   row.dataset.id = id;
   const b = document.createElement('div'); b.className = 'bubble'; row.appendChild(b);
-  if (inGroup && !mine && from) {
-    const sn = document.createElement('div'); sn.className = 'sname'; sn.textContent = from.nick;
-    let h = 0; for (const c of from.nick) h = (h * 31 + c.charCodeAt(0)) % 360; sn.style.setProperty('--h', h); b.appendChild(sn);
+  if (inGroup && (mine || from)) {
+    const label = mine ? (myNick + ' (You)') : from.nick;
+    const sn = document.createElement('div'); sn.className = 'sname'; sn.textContent = label;
+    let h = 0; for (const c of (mine ? myNick : from.nick)) h = (h * 31 + c.charCodeAt(0)) % 360; sn.style.setProperty('--h', h); b.appendChild(sn);
   }
 
   if (reply) {
@@ -375,7 +384,13 @@ function voiceEl(src, dur, wave, id) {
     knob.style.left = (p * 100) + '%';
     t.textContent = fmt(a.currentTime > 0 ? a.currentTime : d);
   };
-  pl.onclick = () => { if (a.paused) { $$('audio').forEach(x => x.pause()); a.play(); } else a.pause(); };
+  pl.onclick = () => {
+    if (a.paused) {
+      $$('audio').forEach(x => x.pause());
+      a.play().catch(() => toast('This voice note could not be played on your device'));
+    } else a.pause();
+  };
+  a.onerror = () => { pl.innerHTML = PLAY; toast('This voice note could not be played on your device'); };
   a.onplay = () => pl.innerHTML = PAUSE;
   a.onpause = () => pl.innerHTML = PLAY;
   a.ontimeupdate = upd;
@@ -507,12 +522,12 @@ inp.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !
 function deliver(kind, body, dur, wave) {
   if (!inChat) return false;
   if (kind === 'text') {
-    body = stripLinks(body); if (!body.trim()) return false;
+    body = stripLinks(cleanText(body)); if (!body.trim()) return false;
     if (body.length > LIM.text) { toast('Messages can have up to 400 characters'); return false; }
     if (hasPhone(body)) { toast('Phone numbers are not allowed here'); return false; }
-    const n = Date.now(); if (n - lastTextAt < LIM.textGap) { toast('Please slow down a little'); return false; } lastTextAt = n;
+    const gap = inGroup ? 1400 : LIM.textGap;
+    const n = Date.now(); if (n - lastTextAt < gap) { toast('Please slow down a little'); return false; } lastTextAt = n;
   }
-  if (!inGroup) { exchanged++; updateGameBtn(); }
   const id = mid();
   const m = { id, kind, body, dur: dur || 0, wave: wave || null, reply: replyTo, ts: Date.now() };
   send({ t: 'msg', id, kind, body, dur: dur || 0, wave: wave || null, reply: replyTo });
@@ -655,12 +670,56 @@ async function startRec() {
   catch { recStream.getTracks().forEach(t => t.stop()); return toast('Could not start recording'); }
   chunks = []; recCancelled = false; recPaused = false; pausedTotal = 0; samples = []; an = null;
   rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
-  rec.onstop = () => {
+  let lameP = null;
+  function loadLame() {
+    if (window.lamejs && window.lamejs.Mp3Encoder) return Promise.resolve(window.lamejs);
+    if (!lameP) lameP = loadScript('/vendor/lame.min.js').then(() => window.lamejs).catch(e => { lameP = null; throw e; });
+    return lameP;
+  }
+  async function blobToMp3(blob) {
+    const lame = await loadLame();
+    const buf = await blob.arrayBuffer();
+    const C = window.AudioContext || window.webkitAudioContext;
+    const decCtx = new C();
+    let decoded;
+    try { decoded = await decCtx.decodeAudioData(buf.slice(0)); }
+    finally { try { decCtx.close(); } catch {} }
+    const targetRate = 22050;
+    const outLen = Math.max(1, Math.ceil(decoded.duration * targetRate));
+    const offCtx = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, outLen, targetRate);
+    const src = offCtx.createBufferSource();
+    src.buffer = decoded;
+    src.connect(offCtx.destination);
+    src.start(0);
+    const rendered = await offCtx.startRendering();
+    const f32 = rendered.getChannelData(0);
+    const pcm = new Int16Array(f32.length);
+    for (let i = 0; i < f32.length; i++) {
+      const s = Math.max(-1, Math.min(1, f32[i]));
+      pcm[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+    }
+    const enc = new lame.Mp3Encoder(1, targetRate, 24);
+    const mp3Chunks = [];
+    const block = 1152 * 10; // small chunks so UI never freezes
+    for (let i = 0; i < pcm.length; i += block) {
+      const chunk = pcm.subarray(i, i + block);
+      const mp3buf = enc.encodeBuffer(chunk);
+      if (mp3buf.length > 0) mp3Chunks.push(new Uint8Array(mp3buf));
+      if (i + block < pcm.length) await new Promise(r => setTimeout(r, 0));
+    }
+    const tail = enc.flush();
+    if (tail.length > 0) mp3Chunks.push(new Uint8Array(tail));
+    return new Blob(mp3Chunks, { type: 'audio/mpeg' });
+  }
+  rec.onstop = async () => {
     recStream.getTracks().forEach(t => t.stop());
     clearInterval(sampTimer); if (actx) { try { actx.close(); } catch {} }
     const wave = makeWave(samples), dur = recDur;
     if (recCancelled || dur < .6 || !chunks.length) return;
-    const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
+    const rawBlob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
+    toast('Preparing voice note...', 4000);
+    let finalBlob = rawBlob;
+    try { finalBlob = await blobToMp3(rawBlob); } catch { finalBlob = rawBlob; }
     const fr = new FileReader();
     fr.onload = () => { if (fr.result.length > LIM.mediaMax) return toast('That voice note is too big. Please record a shorter one.'); lastVoiceAt = Date.now(); deliver('voice', fr.result, dur, wave); };
     fr.readAsDataURL(blob);
@@ -691,15 +750,18 @@ $('#recCancel').onclick = () => stopRec(true);
 $('#recSend').onclick = () => stopRec(false);
 $('#recPause').onclick = togglePause;
 
-/* ---------- Adda meme soundboard (group only) ---------- */
+/* ---------- Adda meme soundboard (group only, 8 sounds) ---------- */
 const MEMES = [
   { id: 'faaah', label: '😱 Faaah!', file: '/sounds/faaah.mp3' },
   { id: 'awkward-moment', label: '😳 Awkward...', file: '/sounds/awkward-moment.mp3' },
   { id: 'what-a-good-boy', label: '😏 Good Boy', file: '/sounds/what-a-good-boy.mp3' },
   { id: 'boom-shaka-kr-na', label: '🔥 Boom Shaka!', file: '/sounds/boom-shaka-kr-na.mp3' },
-  { id: 'nahi-nahi-saluke-yaha-kuchh-to-gadbad-hai', label: '🕵️ Kuch To Gadbad Hai!', file: '/sounds/nahi-nahi-saluke-yaha-kuchh-to-gadbad-hai.mp3' }
+  { id: 'nahi-nahi-saluke-yaha-kuchh-to-gadbad-hai', label: '🕵️ Kuch To Gadbad Hai!', file: '/sounds/nahi-nahi-saluke-yaha-kuchh-to-gadbad-hai.mp3' },
+  { id: 'le-ho-are-you', label: '🤨 Le Ho Are You', file: '/sounds/le-ho-are-you.mp3' },
+  { id: 'hindi-guy-said-sorry', label: '🙏 Sorry Sorry', file: '/sounds/hindi-guy-said-sorry.mp3' },
+  { id: 'masti-dekho-bc-cid-dubbing', label: '😂 Masti Dekho', file: '/sounds/masti-dekho-bc-cid-dubbing.mp3' }
 ];
-let memeUntil = 0, memeMuted = !!store.get('memeMuted', false), memeWarm = false;
+let memeUntil = 0, memeMuted = !!store.get('memeMuted', false), memeWarm = false, addaSoundsPaused = false;
 function paintMute() { $('#muteBtn').textContent = memeMuted ? '🔇' : '🔊'; }
 $('#muteBtn').onclick = () => { memeMuted = !memeMuted; store.set('memeMuted', memeMuted); paintMute(); toast(memeMuted ? 'Meme sounds muted' : 'Meme sounds on'); };
 MEMES.forEach(mm => {
@@ -818,144 +880,393 @@ function draw(key, lo, hi) {
 const tdText = q => q < 50 ? TD_T[q] : TD_D[q - 50];
 const KEY = { wyr: 'usedWYR', nhie: 'usedNHIE', tot: 'usedTOT' };
 
-let game = { phase: 'idle', g: null, starter: false }, gx = {}, offerG = 'td', lastOffered = null, rotateAt = 10;
-let askT = null, gameMode = '', rolling = false, lastQSent = 0;
+let game = { phase: 'idle', g: null, starter: false }, gx = {}, offerG = 'td', gameOffered = false;
+let askT = null, syncT = null, applyT = null, gameMode = '', rolling = false, demoGameN = 0;
 const rand = n => Math.floor(Math.random() * n);
-function newOffer(exclude) { const pool = GKEYS.filter(k => k !== exclude); return pool[rand(pool.length)]; }
-function gameInit() { offerG = newOffer(null); lastOffered = null; rotateAt = 10; } // a new stranger = a fresh random game
+function gameInit() { offerG = 'td'; gameOffered = false; }
 function updateGameBtn() {
-  const b = $('#gameBtn'), ok = inChat && !inGroup && !inMovie && (exchanged >= rotateAt || game.phase !== 'idle'); // an invitation from the stranger is always shown
-  b.hidden = !ok; if (!ok) return;
-  b.firstChild.textContent = GAMES[game.phase === 'idle' ? offerG : game.g].ico;
-  b.classList.toggle('glow', game.phase === 'idle'); b.classList.toggle('ask', game.phase === 'asked');
+  const b = $('#gameBtn'), ok = inChat && !inGroup && !inMovie && (gameOffered || game.phase !== 'idle');
+  b.hidden = !ok;
+  if (ok) {
+    b.firstChild.textContent = GAMES[game.phase === 'idle' ? offerG : game.g].ico;
+    b.classList.toggle('glow', game.phase === 'idle');
+    b.classList.toggle('ask', game.phase === 'asked');
+  }
+  updateMovieBtn();
 }
-function gameReset() { clearTimeout(askT); game = { phase: 'idle', g: null, starter: false }; gx = {}; rolling = false; $('#gameCard').hidden = true; $('#gameCard').classList.remove('min'); sheet('gameSheet', false); updateGameBtn(); }
-function gameEnd() { // cancelled, declined, closed: after 8-10 more messages the icon offers a different game
-  const prev = game.g || offerG; gameReset(); lastOffered = prev; offerG = newOffer(prev); rotateAt = exchanged + 8 + rand(3); updateGameBtn();
+function gameReset() {
+  clearTimeout(askT); clearTimeout(syncT); clearTimeout(applyT);
+  game = { phase: 'idle', g: null, starter: false }; gx = {}; rolling = false;
+  $('#gameCard').hidden = true; $('#gameCard').classList.remove('min'); $('#gcMin').textContent = '▾';
+  sheet('gameSheet', false); updateGameBtn();
 }
+function gameEnd() { gameOffered = false; gameReset(); }
+function onGameOffer(m) {
+  if (!inChat || inGroup || inMovie) return;
+  offerG = GAMES[m.g] ? m.g : 'td';
+  gameOffered = true;
+  updateGameBtn();
+}
+
+function sendState(delay = 250) {
+  if (!game.starter || game.phase !== 'play') return;
+  send({
+    t: 'game', a: 'st', g: game.g,
+    r: gx.r || 0,
+    turn: gx.turn === 1 ? 1 : 0,
+    q: gx.q,
+    sp: gx.sp, op: gx.op,
+    rev: !!gx.rev, done: !!gx.done,
+    mat: gx.mat || 0, spin: gx.spin || 0,
+    tdr: gx.tdr || null, tdq: gx.tdq == null ? null : gx.tdq, tdw: gx.tdw == null ? null : gx.tdw,
+    d: delay
+  });
+}
+
 function startPlay(g, starter) {
-  clearTimeout(askT); game.phase = 'play'; game.g = g; game.starter = starter; gx = { mine: [], theirs: [], round: 0, matches: 0, q: null, qs: null, turn: starter ? 'me' : 'them', res: null, revealed: false, done: false };
-  if (g !== 'td' && starter) newQuestion();
+  clearTimeout(askT); clearTimeout(syncT); clearTimeout(applyT);
+  game.phase = 'play'; game.g = g; game.starter = starter;
+  gx = { r: 0, turn: 0, q: null, sp: null, op: null, rev: false, done: false, mat: 0, spin: 0, tdr: null, tdq: null, tdw: null, gotState: starter };
+  if (starter) {
+    if (g !== 'td') dealQuestion(true);
+    else sendState(0);
+  } else {
+    syncT = setTimeout(() => {
+      if (game.phase === 'play' && !game.starter && !gx.gotState) send({ t: 'game', a: 'int', k: 'sync' });
+    }, 2500);
+  }
   renderGame(); updateGameBtn();
 }
-function newQuestion() { // only the person who started the game picks the questions; the other phone shows the same one
-  let q;
-  if (game.g === 'tot') q = [0, 1, 2, 3, 4].map(() => draw('usedTOT', 0, TOT.length));
-  else q = draw(KEY[game.g], 0, DECK_LEN[KEY[game.g]]);
-  lastQSent = Date.now(); send({ t: 'game', a: 'q', q }); setQuestion(q);
+
+function dealQuestion(immediate) {
+  if (!game.starter || game.phase !== 'play') return;
+  if (game.g === 'tot') gx.q = [0, 1, 2, 3, 4].map(() => draw('usedTOT', 0, TOT.length));
+  else gx.q = draw(KEY[game.g], 0, DECK_LEN[KEY[game.g]]);
+  gx.r = 0; gx.sp = null; gx.op = null; gx.rev = false; gx.done = false; gx.mat = 0;
+  sendState(immediate ? 0 : 250);
+  renderGame();
+  demoPick();
 }
-function setQuestion(q) {
-  if (game.phase !== 'play') return;
-  if (game.g === 'tot') { const qs = Array.isArray(q) ? q : [q]; qs.forEach(i => markUsed('usedTOT', i)); gx.qs = qs; }
-  else { markUsed(KEY[game.g], q); gx.q = q; }
-  gx.mine = []; gx.theirs = []; gx.round = 0; gx.matches = 0; gx.revealed = false; gx.done = false;
-  renderGame(); demoPick();
+
+function currentQid() {
+  if (game.g === 'tot' && Array.isArray(gx.q)) return gx.q[gx.r];
+  return typeof gx.q === 'number' ? gx.q : null;
 }
-function demoPick() { if (!DEMO || !(game.phase === 'play' && game.g !== 'td')) return; const r = gx.round; setTimeout(() => { if (game.phase === 'play' && gx.round === r) onGame({ a: 'pick', v: rand(2), r }); }, 1600 + rand(1200)); }
-const optsOf = () => game.g === 'tot' ? TOT[gx.qs[gx.round]] : game.g === 'wyr' ? WYR[gx.q] : null;
-function pick(v) {
-  if (game.phase !== 'play' || gx.mine[gx.round] != null || gx.revealed) return;
-  gx.mine[gx.round] = v; send({ t: 'game', a: 'pick', v, r: gx.round }); checkBoth(); renderGame();
+
+function demoPick() {
+  if (!DEMO || !(game.phase === 'play' && game.g !== 'td')) return;
+  const r = gx.r, qid = currentQid();
+  setTimeout(() => {
+    if (game.phase === 'play' && gx.r === r && currentQid() === qid) onGame({ a: 'int', k: 'pick', v: rand(2), r, qid });
+  }, 1400 + rand(1000));
 }
-function checkBoth() {
-  const r = gx.round; if (gx.mine[r] == null || gx.theirs[r] == null || gx.revealed) return;
-  gx.revealed = true; const same = gx.mine[r] === gx.theirs[r]; if (same) gx.matches++;
-  if (game.g === 'tot') {
+
+function applyStarterPick(who, v, r, qid) {
+  if (!game.starter || game.phase !== 'play' || gx.rev || gx.done) return;
+  if (r != null && r !== gx.r) return;
+  if (qid != null && currentQid() != null && qid !== currentQid()) return;
+  if (who === 0 && gx.sp == null) gx.sp = v;
+  else if (who === 1 && gx.op == null) gx.op = v;
+  else return;
+
+  if (gx.sp != null && gx.op != null) {
+    gx.rev = true;
+    if (gx.sp === gx.op) gx.mat++;
+    sendState(250);
     renderGame();
-    setTimeout(() => { if (game.phase !== 'play' || gx.round !== r) return; if (r >= 4) { gx.done = true; } else { gx.round++; gx.revealed = false; demoPick(); } renderGame(); }, 1300);
+    if (game.g === 'tot') {
+      const curR = gx.r;
+      setTimeout(() => {
+        if (!game.starter || game.phase !== 'play' || gx.r !== curR) return;
+        if (curR >= 4) { gx.done = true; }
+        else { gx.r++; gx.sp = null; gx.op = null; gx.rev = false; demoPick(); }
+        sendState(250);
+        renderGame();
+      }, 1400);
+    }
+  } else {
+    sendState(0);
+    renderGame();
   }
 }
-function btn(label, fn, cls, dis) { const b = document.createElement('button'); b.className = 'gc-btn' + (cls ? ' ' + cls : ''); b.textContent = label; b.onclick = fn; b.disabled = !!dis; return b; }
+
+function pick(v) {
+  if (game.phase !== 'play' || gx.rev || gx.done) return;
+  const myPick = game.starter ? gx.sp : gx.op;
+  if (myPick != null) return;
+  if (game.starter) {
+    applyStarterPick(0, v, gx.r, currentQid());
+  } else {
+    gx.op = v;
+    send({ t: 'game', a: 'int', k: 'pick', v, r: gx.r, qid: currentQid() });
+    renderGame();
+  }
+}
+
+function requestNext() {
+  if (game.phase !== 'play') return;
+  if (game.starter) dealQuestion(false);
+  else send({ t: 'game', a: 'int', k: 'next' });
+}
+
+function spinTD() {
+  if (game.phase !== 'play' || rolling) return;
+  const myTurn = (game.starter && gx.turn === 0) || (!game.starter && gx.turn === 1);
+  if (!myTurn) return;
+  if (game.starter) {
+    doStarterSpin(0);
+  } else {
+    send({ t: 'game', a: 'int', k: 'spin' });
+  }
+}
+
+function doStarterSpin(who) {
+  if (!game.starter || game.phase !== 'play' || rolling || gx.turn !== who) return;
+  const r = Math.random() < 0.5 ? 'T' : 'D';
+  const q = r === 'T' ? draw('usedTD', 0, 50) : draw('usedTD', 50, 100);
+  gx.spin = (gx.spin || 0) + 1;
+  gx.tdr = r; gx.tdq = q; gx.tdw = who;
+  gx.turn = who === 0 ? 1 : 0;
+  sendState(250);
+  runSpinAnim(r, q, who === 0);
+}
+
+function runSpinAnim(r, q, isMe) {
+  rolling = true; renderGame(); $('#gameCard').hidden = false;
+  let i = 0;
+  const iv = setInterval(() => { $('#gcStatus').textContent = (i++ % 2 ? '🟢 Truth' : '🔴 Dare'); }, 90);
+  setTimeout(() => {
+    clearInterval(iv); rolling = false;
+    if (game.phase !== 'play') return;
+    renderGame();
+    if (DEMO && !isMe === false && gx.turn === 1) {
+      setTimeout(() => { if (game.phase === 'play' && gx.turn === 1) doStarterSpin(1); }, 2500);
+    }
+  }, 900);
+}
+
+function btn(label, fn, cls, dis) {
+  const b = document.createElement('button');
+  b.className = 'gc-btn' + (cls ? ' ' + cls : '');
+  b.textContent = label; b.onclick = fn; b.disabled = !!dis;
+  return b;
+}
+
 function renderGame() {
-  const card = $('#gameCard'); if (game.phase !== 'play') { card.hidden = true; return; }
+  const card = $('#gameCard');
+  if (game.phase !== 'play') { card.hidden = true; return; }
   card.hidden = false;
-  const G = GAMES[game.g], acts = $('#gcActs'), txt = $('#gcText'); acts.replaceChildren();
-  const theirsIn = gx.theirs[gx.round] != null && !gx.revealed;
-  if (!rolling) $('#gcPill').textContent = G.ico + ' ' + G.name + (theirsIn ? ' ✓' : '');
-  const line = t => { txt.textContent = t; };
-  const nl = (a, b) => { txt.replaceChildren(); [a, b].forEach(t => { const d = document.createElement('div'); d.textContent = t; txt.appendChild(d); }); };
+  const G = GAMES[game.g], acts = $('#gcActs'), txt = $('#gcText'), st = $('#gcStatus');
+  acts.replaceChildren();
+  $('#gcTitle').textContent = G.ico + ' ' + G.name;
+
   if (game.g === 'td') {
-    if (rolling) { line('Spinning…'); return; }
-    if (gx.res) line((gx.res.r === 'T' ? 'TRUTH' : 'DARE') + ' · ' + (gx.res.who === 'me' ? 'You' : 'Stranger') + ': ' + tdText(gx.res.q));
-    else line(gx.turn === 'me' ? 'Your turn: tap Spin' : "Stranger's turn…");
-    if (gx.turn === 'me') acts.appendChild(btn('Spin', spinTD));
+    if (rolling) { st.textContent = 'Spinning…'; txt.textContent = '🎲 Spinning the wheel…'; return; }
+    const myTurn = (game.starter && gx.turn === 0) || (!game.starter && gx.turn === 1);
+    st.textContent = myTurn ? 'Your turn' : 'Waiting for Stranger…';
+    if (gx.tdr != null && gx.tdq != null) {
+      const whoMe = (game.starter && gx.tdw === 0) || (!game.starter && gx.tdw === 1);
+      txt.textContent = (gx.tdr === 'T' ? 'TRUTH' : 'DARE') + ' (' + (whoMe ? 'You' : 'Stranger') + '): ' + tdText(gx.tdq);
+    } else {
+      txt.textContent = myTurn ? 'Tap Spin to get a Truth or Dare!' : "Stranger's turn to spin…";
+    }
+    if (myTurn) acts.appendChild(btn('🎲 Spin', spinTD));
     return;
   }
-  const mine = gx.mine[gx.round], theirs = gx.theirs[gx.round];
+
+  const mine = game.starter ? gx.sp : gx.op;
+  const theirs = game.starter ? gx.op : gx.sp;
+  const theirsIn = theirs != null && !gx.rev;
+
   if (game.g === 'wyr' || game.g === 'nhie') {
-    const labels = game.g === 'wyr' ? ['A', 'B'] : ['Koresi', 'Korini'];
-    if (gx.q == null) { line('Getting a question…'); return; }
-    const o = game.g === 'wyr' ? WYR[gx.q] : null;
-    if (!gx.revealed) {
-      if (game.g === 'wyr') nl('A: ' + o[0], 'B: ' + o[1]); else line(NHIE[gx.q]);
-      labels.forEach((l, i) => acts.appendChild(btn(l, () => pick(i), mine === i ? 'sel' : '', mine != null)));
+    if (gx.q == null) { st.textContent = 'Syncing…'; txt.textContent = 'Getting a question…'; return; }
+    if (!gx.rev) {
+      st.textContent = mine != null ? 'Waiting for Stranger…' : (theirsIn ? 'Stranger answered ✓' : 'Your turn');
+      if (game.g === 'wyr') {
+        const o = WYR[gx.q];
+        txt.textContent = 'Would you rather…';
+        o.forEach((opt, i) => acts.appendChild(btn(opt, () => pick(i), mine === i ? 'sel' : '', mine != null)));
+      } else {
+        txt.textContent = NHIE[gx.q];
+        ['✅ Koresi', '❌ Korini'].forEach((l, i) => acts.appendChild(btn(l, () => pick(i), mine === i ? 'sel' : '', mine != null)));
+      }
     } else {
-      const nm = v => game.g === 'wyr' ? ['A', 'B'][v] : ['Koresi', 'Korini'][v];
-      nl('You: ' + nm(mine) + ' · Stranger: ' + nm(theirs), mine === theirs ? 'Matched! 🎉' : 'Different picks 😄');
-      acts.appendChild(btn('Next ▸', () => newQuestionAny()));
+      const o = game.g === 'wyr' ? WYR[gx.q] : ['Koresi', 'Korini'];
+      st.textContent = mine === theirs ? 'Matched! 🎉' : 'Different picks 😄';
+      txt.textContent = `You: ${o[mine]} / Stranger: ${o[theirs]}`;
+      acts.appendChild(btn('Next ▸', requestNext));
     }
     return;
   }
-  // this or that: 5 quick rounds
-  if (gx.qs == null) { line('Getting the questions…'); return; }
+
+  // This or That: 5 rounds
+  if (!Array.isArray(gx.q) || gx.q[gx.r] == null) { st.textContent = 'Syncing…'; txt.textContent = 'Getting the questions…'; return; }
   if (gx.done) {
-    const pct = Math.round(gx.matches / 5 * 100);
-    nl('⚡ Vibe Match ' + pct + '%!', pct >= 80 ? 'Wow, same vibe!' : pct >= 40 ? 'Nice, some things match' : 'Very different, so fun!');
-    acts.appendChild(btn('Play again', () => newQuestionAny())); return;
+    const pct = Math.round((gx.mat || 0) / 5 * 100);
+    st.textContent = '⚡ Vibe Match ' + pct + '%';
+    txt.textContent = pct >= 80 ? 'Wow, same vibe! 🎉' : pct >= 40 ? 'Nice, some things match!' : 'Very different, so fun!';
+    acts.appendChild(btn('Play again ▸', requestNext));
+    return;
   }
-  const o = TOT[gx.qs[gx.round]];
-  if (!gx.revealed) {
-    nl('Round ' + (gx.round + 1) + '/5 · ' + o[0] + ' or ' + o[1] + '?', mine == null ? 'Tap fast!' : 'Waiting for Stranger…');
+  const o = TOT[gx.q[gx.r]];
+  if (!gx.rev) {
+    st.textContent = `Round ${gx.r + 1}/5 · ` + (mine != null ? 'Waiting for Stranger…' : (theirsIn ? 'Stranger answered ✓' : 'Tap fast!'));
+    txt.textContent = `${o[0]}  or  ${o[1]}?`;
     o.forEach((l, i) => acts.appendChild(btn(l, () => pick(i), mine === i ? 'sel' : '', mine != null)));
   } else {
-    nl('Round ' + (gx.round + 1) + '/5 · You: ' + o[mine] + ' · Stranger: ' + o[theirs], mine === theirs ? 'Match! ✔' : 'Different ✖');
+    st.textContent = mine === theirs ? 'Matched! 🎉' : 'Different ✖';
+    txt.textContent = `Round ${gx.r + 1}/5 · You: ${o[mine]} / Stranger: ${o[theirs]}`;
   }
 }
-function newQuestionAny() { if (game.starter) newQuestion(); else { newQuestion(); } } // either person can ask for the next one
-function spinTD() {
-  if (game.phase !== 'play' || gx.turn !== 'me' || rolling) return;
-  const r = Math.random() < 0.5 ? 'T' : 'D', q = r === 'T' ? draw('usedTD', 0, 50) : draw('usedTD', 50, 100);
-  send({ t: 'game', a: 'spin', r, q }); animateSpin(r, q, 'me');
-}
-function animateSpin(r, q, who) {
-  rolling = true; renderGame(); $('#gameCard').hidden = false;
-  let i = 0; const iv = setInterval(() => { $('#gcPill').textContent = (i++ % 2 ? '🟢 Truth' : '🔴 Dare'); }, 90);
-  setTimeout(() => {
-    clearInterval(iv); rolling = false; if (game.phase !== 'play') return;
-    gx.res = { r, q, who }; gx.turn = who === 'me' ? 'them' : 'me'; renderGame();
-    if (DEMO && gx.turn === 'them') setTimeout(() => { if (game.phase === 'play') { const rr = Math.random() < 0.5 ? 'T' : 'D'; onGame({ a: 'spin', r: rr, q: rr === 'T' ? rand(50) : 50 + rand(50) }); } }, 3200);
-  }, 1300);
-}
+
 $('#gameBtn').onclick = () => {
   const G = GAMES[game.phase === 'idle' ? offerG : game.g];
-  if (game.phase === 'idle') { gameMode = 'ask'; $('#gameQ').textContent = 'Want to play ' + G.name + '?'; $('#gameP').textContent = 'The other person is asked too. The game starts only if they say yes.'; sheet('gameSheet', true); }
-  else if (game.phase === 'asking') toast('Waiting for Stranger to answer…');
-  else if (game.phase === 'asked') { gameMode = 'answer'; $('#gameQ').textContent = 'Stranger wants to play ' + G.name; $('#gameP').textContent = 'Do you want to play?'; sheet('gameSheet', true); }
-  else if (game.phase === 'play') { const c = $('#gameCard'); c.hidden = false; c.classList.remove('min'); $('#gcMin').textContent = '▾'; }
+  if (game.phase === 'idle') {
+    gameMode = 'ask'; $('#gameQ').textContent = 'Want to play ' + G.name + '?';
+    $('#gameP').textContent = 'The other person is asked too. The game starts only if they say yes.';
+    sheet('gameSheet', true);
+  } else if (game.phase === 'asking') toast('Waiting for Stranger to answer…');
+  else if (game.phase === 'asked') {
+    gameMode = 'answer'; $('#gameQ').textContent = 'Stranger wants to play ' + G.name;
+    $('#gameP').textContent = 'Do you want to play?';
+    sheet('gameSheet', true);
+  } else if (game.phase === 'play') {
+    const c = $('#gameCard'); c.hidden = false; c.classList.remove('min'); $('#gcMin').textContent = '▾';
+  }
 };
 $('#gameYes').onclick = () => {
   sheet('gameSheet', false);
   if (gameMode === 'ask' && game.phase === 'idle') {
     game.g = offerG; send({ t: 'game', a: 'ask', g: offerG }); game.phase = 'asking'; updateGameBtn(); toast('Asked. Waiting for Stranger…');
     clearTimeout(askT); askT = setTimeout(() => { if (game.phase === 'asking') { game.phase = 'idle'; game.g = null; updateGameBtn(); toast('No answer. Try again later.'); } }, 30000);
-    if (DEMO) setTimeout(() => onGame({ a: 'accept' }), 1500);
-  } else if (gameMode === 'answer' && game.phase === 'asked') { send({ t: 'game', a: 'accept' }); startPlay(game.g, false); }
+    if (DEMO) setTimeout(() => onGame({ a: 'go', g: game.g, s: 1 }), 1200);
+  } else if (gameMode === 'answer' && game.phase === 'asked') {
+    send({ t: 'game', a: 'accept' });
+  }
 };
-$('#gameNo').onclick = () => { sheet('gameSheet', false); if (gameMode === 'answer' && game.phase === 'asked') { send({ t: 'game', a: 'decline' }); gameEnd(); } };
+$('#gameNo').onclick = () => {
+  sheet('gameSheet', false);
+  if (gameMode === 'answer' && game.phase === 'asked') { send({ t: 'game', a: 'decline' }); gameEnd(); }
+};
 $('#gcX').onclick = () => { send({ t: 'game', a: 'close' }); gameEnd(); };
 $('#gcMin').onclick = () => { const c = $('#gameCard'); c.classList.toggle('min'); $('#gcMin').textContent = c.classList.contains('min') ? '▴' : '▾'; };
+
+// Auto-shrink Game Card when on-screen keyboard opens on touch devices
+const isTouchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+inp.addEventListener('focus', () => {
+  if (isTouchDevice && game.phase === 'play') {
+    const c = $('#gameCard');
+    if (!c.classList.contains('min')) { c.classList.add('min'); $('#gcMin').textContent = '▴'; }
+  }
+});
+
 function onGame(m) {
   if (!inChat || inGroup || inMovie) return;
-  if (m.a === 'ask') { if (game.phase === 'idle') { game.phase = 'asked'; game.g = GAMES[m.g] ? m.g : 'td'; updateGameBtn(); } }
-  else if (m.a === 'accept') { if (game.phase === 'asking') startPlay(game.g, true); }
-  else if (m.a === 'decline') { if (game.phase === 'asking') { toast("Stranger doesn't want to play right now"); gameEnd(); } }
-  else if (m.a === 'spin') { if (game.phase === 'play' && game.g === 'td' && gx.turn === 'them' && !rolling) { markUsed('usedTD', m.q | 0); animateSpin(m.r === 'D' ? 'D' : 'T', m.q | 0, 'them'); } }
-  else if (m.a === 'q') { if (game.phase === 'play' && game.g !== 'td') { if (Date.now() - lastQSent < 1500 && game.starter) return; setQuestion(m.q); } }
-  else if (m.a === 'pick') { if (game.phase === 'play' && game.g !== 'td') { gx.theirs[m.r | 0] = m.v === 1 ? 1 : 0; checkBoth(); renderGame(); } }
-  else if (m.a === 'close') { if (game.phase === 'play' || game.phase === 'asked') { toast('Stranger closed the game'); gameEnd(); } }
+  if (m.a === 'ask') {
+    if (game.phase === 'idle') { game.phase = 'asked'; game.g = GAMES[m.g] ? m.g : 'td'; updateGameBtn(); }
+  } else if (m.a === 'go') {
+    clearTimeout(askT);
+    startPlay(GAMES[m.g] ? m.g : 'td', m.s === 1);
+  } else if (m.a === 'end') {
+    if (game.phase !== 'idle') {
+      toast(m.reason === 'decline' ? "Stranger doesn't want to play right now" : 'Game closed');
+      gameEnd();
+    }
+  } else if (m.a === 'st') {
+    if (game.phase !== 'play' || game.starter) return;
+    gx.gotState = true; clearTimeout(syncT);
+    const prevSpin = gx.spin || 0;
+    const apply = () => {
+      if (game.phase !== 'play' || game.starter) return;
+      if (Array.isArray(m.q)) m.q.forEach(i => markUsed('usedTOT', i));
+      else if (typeof m.q === 'number' && KEY[game.g]) markUsed(KEY[game.g], m.q);
+      if (typeof m.tdq === 'number') markUsed('usedTD', m.tdq);
+      Object.assign(gx, { r: m.r, turn: m.turn, q: m.q, sp: m.sp, op: m.op, rev: m.rev, done: m.done, mat: m.mat, spin: m.spin, tdr: m.tdr, tdq: m.tdq, tdw: m.tdw });
+      if (game.g === 'td' && m.spin > prevSpin && m.tdr && m.tdq != null) {
+        runSpinAnim(m.tdr, m.tdq, m.tdw === 1);
+      } else {
+        renderGame();
+      }
+    };
+    clearTimeout(applyT);
+    if (m.d > 0) applyT = setTimeout(apply, m.d); else apply();
+  } else if (m.a === 'int') {
+    if (game.phase !== 'play' || !game.starter) return;
+    if (m.k === 'pick') applyStarterPick(1, m.v, m.r, m.qid);
+    else if (m.k === 'spin') doStarterSpin(1);
+    else if (m.k === 'next') dealQuestion(false);
+    else if (m.k === 'sync') sendState(0);
+  }
 }
 
-/* ---------- Movie Room: watch a YouTube video together (the video comes from YouTube, we only pass the video id and the time) ---------- */
+/* ---------- Watch Together invite inside a normal 1-on-1 chat ---------- */
+let mvInviteOffered = false, mvInviteState = 'idle', mvFromChat = false;
+function movieInviteReset() {
+  mvInviteOffered = false; mvInviteState = 'idle';
+  $('#movieInviteBtn').hidden = true; $('#movieInviteBtn').classList.remove('ask');
+  sheet('movieInviteSheet', false);
+}
+function updateMovieBtn() {
+  const b = $('#movieInviteBtn');
+  const showBtn = inChat && !inGroup && !inMovie && mvInviteOffered && game.phase === 'idle';
+  b.hidden = !showBtn;
+  if (showBtn) {
+    b.classList.toggle('glow', mvInviteState === 'idle');
+    b.classList.toggle('ask', mvInviteState === 'asked');
+  }
+}
+function onMovieOffer() {
+  if (!inChat || inGroup || inMovie) return;
+  mvInviteOffered = true; mvInviteState = 'idle'; updateMovieBtn();
+}
+function onMovieAsk() {
+  if (!inChat || inGroup || inMovie) return;
+  mvInviteOffered = true; mvInviteState = 'asked'; updateMovieBtn();
+}
+function onMovieNo() {
+  mvInviteOffered = false; mvInviteState = 'idle'; updateMovieBtn();
+  toast('Stranger declined Watch Together');
+}
+$('#movieInviteBtn').onclick = () => {
+  if (mvInviteState === 'idle') {
+    $('#mvInvQ').textContent = 'Want to watch a movie together on YouTube?';
+    $('#mvInvP').textContent = 'Both of you will move into a Watch Together room. Chat stays on screen.';
+    sheet('movieInviteSheet', true);
+  } else if (mvInviteState === 'asking') {
+    toast('Waiting for Stranger to answer…');
+  } else if (mvInviteState === 'asked') {
+    $('#mvInvQ').textContent = 'Stranger wants to watch a movie together. Watch Together?';
+    $('#mvInvP').textContent = 'You will both watch YouTube together in sync.';
+    sheet('movieInviteSheet', true);
+  }
+};
+$('#mvInvYes').onclick = () => {
+  sheet('movieInviteSheet', false);
+  if (mvInviteState === 'idle') {
+    mvInviteState = 'asking'; updateMovieBtn();
+    send({ t: 'movie_ask' }); toast('Invited Stranger to Watch Together…');
+  } else if (mvInviteState === 'asked') {
+    send({ t: 'movie_answer', ok: true });
+  }
+};
+$('#mvInvNo').onclick = () => {
+  sheet('movieInviteSheet', false);
+  if (mvInviteState === 'asked') {
+    send({ t: 'movie_answer', ok: false });
+    mvInviteOffered = false; mvInviteState = 'idle'; updateMovieBtn();
+  }
+};
+function onToMovie(m) {
+  if (!inChat || inGroup) return;
+  gameReset(); movieInviteReset();
+  inMovie = true; mvFromChat = true; lastKind = 'movie';
+  $('#chat').classList.add('movie');
+  updatePhotoBadge(); toggleSend();
+  enterMovieUI(m);
+  sysChip('🎬 Switched to Watch Together! Paste a YouTube link above.');
+}
+
+/* ---------- Movie Room: persistent rooms + autoplay fix + drift correction ---------- */
 function ytId(raw) {
   let t = String(raw || '').trim(); if (!t) return null;
   if (!/^https?:\/\//i.test(t)) { if (/^[a-z][a-z0-9+.-]*:/i.test(t) && !/^[^/]*\.[a-z]{2,}/i.test(t)) return null; t = 'https://' + t; }
@@ -969,72 +1280,213 @@ function ytId(raw) {
   }
   return id && /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
 }
-let ytIgnorePlay = false, player = null, ytReady = false, ytP = null, curVid = null, ytRemote = 0, baseT = 0, baseAt = 0, ytPoll = null;
+let ytIgnorePlay = false, player = null, ytReady = false, ytP = null, curVid = null, ytRemote = 0, baseT = 0, baseAt = 0, ytPoll = null, ytHb = null;
+let mvHostUid = 0, mvMembers = 2, mvAutoplayT = null, mvExpT = 0, mvExpAt = 0, mvExpPlaying = false;
 function loadYT() {
   if (window.YT && window.YT.Player) return Promise.resolve();
   if (!ytP) ytP = new Promise((res, rej) => { window.onYouTubeIframeAPIReady = res; loadScript('https://www.youtube.com/iframe_api').catch(rej); setTimeout(() => rej(new Error('timeout')), 15000); }).catch(e => { ytP = null; throw e; });
   return ytP;
 }
 function showMv(text) { const m = $('#mvMsg'); m.textContent = text; m.hidden = false; }
-function enterMovieUI() {
-  $('#movieBox').hidden = false; $('#ytInput').value = ''; curVid = null; $('#mvHint').hidden = true; showMv('Paste a YouTube link above and press Play. You both watch together.');
+function enterMovieUI(meta) {
+  $('#movieBox').hidden = false; $('#ytInput').value = ''; curVid = null; $('#mvHint').hidden = true; $('#mvGone').hidden = true;
+  mvHostUid = (meta && meta.hostUid) || 0;
+  mvMembers = (meta && meta.members) || 2;
+  showMv('Paste a YouTube link above and press Play. You both watch together.');
   clearInterval(ytPoll); ytPoll = setInterval(seekWatch, 500);
+  clearInterval(ytHb); ytHb = setInterval(() => {
+    if (inMovie && player && ytReady && curVid && mvHostUid === myUid) {
+      try { if (player.getPlayerState() === 1) send({ t: 'yt_hb', ts: nowT() }); } catch {}
+    }
+  }, 12000);
+  if (meta && meta.state && meta.state.videoId) {
+    loadVideo(meta.state.videoId, true, meta.state.time || 0, !!meta.state.playing);
+  }
 }
 function destroyPlayer() { try { if (player && player.destroy) player.destroy(); } catch {} player = null; ytReady = false; curVid = null; $('#mvHost').replaceChildren(); }
-function exitMovieUI() { inMovie = false; $('#chat').classList.remove('movie'); $('#movieBox').hidden = true; clearInterval(ytPoll); destroyPlayer(); }
+function exitMovieUI() {
+  inMovie = false; mvFromChat = false; $('#chat').classList.remove('movie'); $('#movieBox').hidden = true; $('#mvGone').hidden = true;
+  sheet('ytAskSheet', false);
+  clearInterval(ytPoll); clearInterval(ytHb); clearTimeout(mvAutoplayT); destroyPlayer();
+}
 const nowT = () => { try { return Math.round(player.getCurrentTime() * 10) / 10; } catch { return 0; } };
+const expectedLivePos = () => mvExpT + (mvExpPlaying ? (Date.now() - mvExpAt) / 1000 : 0);
+
 function onYtState(e) {
-  if (e.data === 1 && ytIgnorePlay) { ytIgnorePlay = false; return; } // the automatic start after loading a video is not a button press
-  if (Date.now() < ytRemote || !curVid) return; // changes we made because the partner pressed something are not sent back
-  if (e.data === 1) { send({ t: 'yt_play', ts: nowT() }); $('#mvHint').hidden = true; } else if (e.data === 2) send({ t: 'yt_pause', ts: nowT() });
+  if (e.data === 1 && ytIgnorePlay) { ytIgnorePlay = false; return; } // check BEFORE lock check
+  if (Date.now() < ytRemote || !curVid) return;
+  if (e.data === 1) {
+    mvExpT = nowT(); mvExpAt = Date.now(); mvExpPlaying = true;
+    send({ t: 'yt_play', ts: mvExpT }); $('#mvHint').hidden = true;
+  } else if (e.data === 2) {
+    mvExpT = nowT(); mvExpAt = Date.now(); mvExpPlaying = false;
+    send({ t: 'yt_pause', ts: mvExpT });
+  }
 }
-function onYtError(e) {
+function onYtError() {
   curVid = null; $('#mvHint').hidden = true;
-  showMv([101, 150, 153].includes(e && e.data) ? 'This video cannot be played here — try another YouTube link' : 'This video cannot be played here — try another YouTube link');
+  showMv('This video cannot be played here — try another YouTube link');
 }
-function seekWatch() { // a jump in time that is not normal playback = the person used the seek bar
+function seekWatch() {
   if (!player || !ytReady || !curVid) return;
   let cur, st; try { cur = player.getCurrentTime(); st = player.getPlayerState(); } catch { return; }
   const expected = baseT + (st === 1 ? (Date.now() - baseAt) / 1000 : 0);
-  if (Date.now() > ytRemote && Math.abs(cur - expected) > 1.6) send({ t: 'yt_seek', ts: Math.round(cur * 10) / 10 });
+  if (Date.now() > ytRemote && Math.abs(cur - expected) > 1.6) {
+    mvExpT = Math.round(cur * 10) / 10; mvExpAt = Date.now();
+    send({ t: 'yt_seek', ts: mvExpT });
+  }
   baseT = cur; baseAt = Date.now();
 }
-function makePlayer(id) {
+function makePlayer(id, startAt) {
   return new Promise(res => {
     const host = document.createElement('div'); host.id = 'ytPlayer'; $('#mvHost').replaceChildren(host);
     player = new window.YT.Player('ytPlayer', {
       host: 'https://www.youtube-nocookie.com', width: '100%', height: '100%', videoId: id,
-      playerVars: { playsinline: 1, rel: 0, modestbranding: 1, autoplay: 1, origin: location.origin },
+      playerVars: { playsinline: 1, rel: 0, modestbranding: 1, autoplay: 1, start: Math.floor(startAt || 0), origin: location.origin },
       events: { onReady: () => { ytReady = true; res(); }, onStateChange: onYtState, onError: onYtError }
     });
   });
 }
-async function loadVideo(id, remote) {
+
+function checkRemoteAutoplay() {
+  clearTimeout(mvAutoplayT);
+  mvAutoplayT = setTimeout(() => {
+    if (!inMovie || !player || !ytReady || !curVid || !mvExpPlaying) return;
+    try {
+      if (player.getPlayerState() !== 1) {
+        ytRemote = Date.now() + 600;
+        player.mute();
+        player.playVideo();
+        setTimeout(() => {
+          if (!inMovie || !player || !ytReady) return;
+          try {
+            const st = player.getPlayerState();
+            const hb = $('#mvHint');
+            if (st === 1 && player.isMuted()) { hb.textContent = '🔊 Tap to turn on the sound'; hb.hidden = false; }
+            else if (st !== 1) { hb.textContent = '▶ Tap to play'; hb.hidden = false; }
+          } catch {}
+        }, 600);
+      } else if (player.isMuted()) {
+        const hb = $('#mvHint'); hb.textContent = '🔊 Tap to turn on the sound'; hb.hidden = false;
+      }
+    } catch {}
+  }, 1300);
+}
+
+async function loadVideo(id, remote, startAt = 0, shouldPlay = true) {
   curVid = id; $('#mvMsg').hidden = true; $('#mvHint').hidden = true;
+  mvExpT = startAt || 0; mvExpAt = Date.now(); mvExpPlaying = shouldPlay;
   try { await loadYT(); } catch { curVid = null; return showMv('Could not load YouTube. Check your internet and try again.'); }
   if (!inMovie) return;
-  ytRemote = Date.now() + 500; ytIgnorePlay = true; setTimeout(() => { ytIgnorePlay = false; }, 4000);
-  if (player && ytReady) player.loadVideoById(id, 0); else await makePlayer(id);
-  baseT = 0; baseAt = Date.now();
-  if (remote) toast('Stranger loaded a video'); else send({ t: 'yt_load', v: id });
+  ytRemote = Date.now() + 600; ytIgnorePlay = true; setTimeout(() => { ytIgnorePlay = false; }, 4000);
+  if (player && ytReady) {
+    if (shouldPlay) player.loadVideoById(id, startAt || 0);
+    else player.cueVideoById(id, startAt || 0);
+  } else {
+    await makePlayer(id, startAt || 0);
+    if (!shouldPlay && player && ytReady) { try { player.pauseVideo(); } catch {} }
+  }
+  baseT = startAt || 0; baseAt = Date.now();
+  if (remote) {
+    toast('Stranger loaded a video');
+    if (shouldPlay) checkRemoteAutoplay();
+  } else {
+    send({ t: 'yt_load', v: id });
+  }
 }
+
 function playClicked() {
   const id = ytId($('#ytInput').value);
   if (!id) return toast('Please paste a valid YouTube link (watch, youtu.be or shorts)');
-  $('#ytInput').value = ''; $('#ytInput').blur(); loadVideo(id, false);
+  $('#ytInput').value = ''; $('#ytInput').blur();
+  if (mvMembers === 2 && curVid) {
+    send({ t: 'yt_ask', v: id });
+    toast('Asked stranger to switch video…');
+  } else {
+    loadVideo(id, false);
+  }
 }
 $('#ytPlay').onclick = playClicked;
 $('#ytInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); playClicked(); } });
-$('#mvHint').onclick = () => { try { player.unMute(); player.playVideo(); } catch {} $('#mvHint').hidden = true; };
+$('#mvHint').onclick = () => {
+  try {
+    ytRemote = Date.now() + 600;
+    player.unMute();
+    player.seekTo(expectedLivePos(), true);
+    player.playVideo();
+  } catch {}
+  $('#mvHint').hidden = true;
+};
+
+function onYtAsk() {
+  if (!inMovie) return;
+  sheet('ytAskSheet', true);
+}
+$('#ytAskYes').onclick = () => { sheet('ytAskSheet', false); send({ t: 'yt_allow' }); };
+$('#ytAskNo').onclick = () => { sheet('ytAskSheet', false); send({ t: 'yt_deny' }); };
+
+function onMvPartnerLeft(m) {
+  if (!inMovie) return;
+  mvMembers = 1; mvHostUid = (m && m.hostUid) || myUid;
+  setStatus('Waiting for someone to join…');
+  $('#mvGone').hidden = false;
+  $('#mvReportBtn').disabled = false; $('#mvReportBtn').textContent = '🚩 Report';
+}
+function onMvJoined(m) {
+  if (!inMovie) return;
+  mvMembers = (m && m.members) || 2;
+  mvHostUid = (m && m.hostUid) || mvHostUid;
+  setStatus('');
+  $('#mvGone').hidden = true;
+  sysChip('— New stranger joined —');
+}
+$('#mvReportBtn').onclick = () => { reportTarget = 'last'; sheet('reportSheet', true); };
+
 function onYt(m) {
   if (!inMovie) return;
   if (m.t === 'yt_load') { loadVideo(m.v, true); return; }
+  if (m.t === 'yt_state') {
+    if (m.slow) toast('Too many changes. Please wait a moment');
+    if (!m.videoId) return;
+    if (m.videoId !== curVid) { loadVideo(m.videoId, true, m.time || 0, !!m.playing); return; }
+    if (!player || !ytReady) return;
+    ytRemote = Date.now() + 700;
+    mvExpT = m.time || 0; mvExpAt = Date.now(); mvExpPlaying = !!m.playing;
+    try {
+      player.seekTo(mvExpT, true);
+      if (mvExpPlaying) player.playVideo(); else player.pauseVideo();
+    } catch {}
+    return;
+  }
   if (!player || !ytReady || !curVid) return;
-  ytRemote = Date.now() + 700; const far = (ts, d) => { try { return Math.abs(player.getCurrentTime() - ts) > d; } catch { return false; } };
+  if (m.t === 'yt_hb') {
+    try {
+      if (Math.abs(player.getCurrentTime() - m.ts) > 2.5) {
+        ytRemote = Date.now() + 600;
+        player.seekTo(m.ts, true);
+      }
+    } catch {}
+    return;
+  }
+  ytRemote = Date.now() + 700;
+  const far = (ts, d) => { try { return Math.abs(player.getCurrentTime() - ts) > d; } catch { return false; } };
   try {
-    if (m.t === 'yt_play') { if (far(m.ts, 1.2)) player.seekTo(m.ts, true); player.playVideo(); setTimeout(() => { try { if (player.isMuted() || player.getPlayerState() !== 1) $('#mvHint').hidden = false; } catch {} }, 1500); }
-    else if (m.t === 'yt_pause') { player.pauseVideo(); if (far(m.ts, 0.6)) player.seekTo(m.ts, true); }
-    else if (m.t === 'yt_seek') player.seekTo(m.ts, true);
+    if (m.t === 'yt_play') {
+      mvExpT = m.ts; mvExpAt = Date.now(); mvExpPlaying = true;
+      if (far(m.ts, 1.2)) player.seekTo(m.ts, true);
+      player.playVideo();
+      toast('Stranger played ▶', 1500);
+      checkRemoteAutoplay();
+    } else if (m.t === 'yt_pause') {
+      mvExpT = m.ts; mvExpAt = Date.now(); mvExpPlaying = false;
+      player.pauseVideo();
+      if (far(m.ts, 0.6)) player.seekTo(m.ts, true);
+      toast('Stranger paused ⏸', 1500);
+    } else if (m.t === 'yt_seek') {
+      mvExpT = m.ts; mvExpAt = Date.now();
+      player.seekTo(m.ts, true);
+      toast('Stranger jumped to ' + fmt(m.ts), 1500);
+    }
   } catch {}
   baseT = nowT(); baseAt = Date.now();
 }
@@ -1070,6 +1522,7 @@ function demoReply(kind, myId) {
     if (n % 3 === 0) setReact(myId, 'them', '❤️');
     const r = msgs.get(myId);
     incoming({ id: 'd' + mid(), kind: 'text', body: text, dur: 0, ts: Date.now(), reply: (n % 4 === 0 && r) ? { id: myId, preview: r.preview, mine: false } : null });
+    if (n === 5) onGameOffer({ g: GKEYS[rand(GKEYS.length)] });
     if (n === 7) setTimeout(() => partnerGone('Stranger left the chat.'), 2500);
   }, wait + 1400 + Math.random() * 1200);
 }
