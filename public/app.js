@@ -670,54 +670,12 @@ async function startRec() {
   catch { recStream.getTracks().forEach(t => t.stop()); return toast('Could not start recording'); }
   chunks = []; recCancelled = false; recPaused = false; pausedTotal = 0; samples = []; an = null;
   rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
-  let lameP = null;
-  function loadLame() {
-    if (window.lamejs && window.lamejs.Mp3Encoder) return Promise.resolve(window.lamejs);
-    if (!lameP) lameP = loadScript('/vendor/lame.min.js').then(() => window.lamejs).catch(e => { lameP = null; throw e; });
-    return lameP;
-  }
-  async function blobToMp3(blob) {
-    const lame = await loadLame();
-    const buf = await blob.arrayBuffer();
-    const C = window.AudioContext || window.webkitAudioContext;
-    const decCtx = new C();
-    let decoded;
-    try { decoded = await decCtx.decodeAudioData(buf.slice(0)); }
-    finally { try { decCtx.close(); } catch {} }
-    const targetRate = 22050;
-    const outLen = Math.max(1, Math.ceil(decoded.duration * targetRate));
-    const offCtx = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, outLen, targetRate);
-    const src = offCtx.createBufferSource();
-    src.buffer = decoded;
-    src.connect(offCtx.destination);
-    src.start(0);
-    const rendered = await offCtx.startRendering();
-    const f32 = rendered.getChannelData(0);
-    const pcm = new Int16Array(f32.length);
-    for (let i = 0; i < f32.length; i++) {
-      const s = Math.max(-1, Math.min(1, f32[i]));
-      pcm[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
-    }
-    const enc = new lame.Mp3Encoder(1, targetRate, 24);
-    const mp3Chunks = [];
-    const block = 1152 * 10; // small chunks so UI never freezes
-    for (let i = 0; i < pcm.length; i += block) {
-      const chunk = pcm.subarray(i, i + block);
-      const mp3buf = enc.encodeBuffer(chunk);
-      if (mp3buf.length > 0) mp3Chunks.push(new Uint8Array(mp3buf));
-      if (i + block < pcm.length) await new Promise(r => setTimeout(r, 0));
-    }
-    const tail = enc.flush();
-    if (tail.length > 0) mp3Chunks.push(new Uint8Array(tail));
-    return new Blob(mp3Chunks, { type: 'audio/mpeg' });
-  }
-  rec.onstop = async () => {
+  rec.onstop = () => {
     recStream.getTracks().forEach(t => t.stop());
     clearInterval(sampTimer); if (actx) { try { actx.close(); } catch {} }
     const wave = makeWave(samples), dur = recDur;
     if (recCancelled || dur < .6 || !chunks.length) return;
     const rawBlob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
-    
     const fr = new FileReader();
     fr.onload = () => { if (fr.result.length > LIM.mediaMax) return toast('That voice note is too big. Please record a shorter one.'); lastVoiceAt = Date.now(); deliver('voice', fr.result, dur, wave); };
     fr.readAsDataURL(rawBlob);
@@ -1279,7 +1237,7 @@ function ytId(raw) {
   return id && /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
 }
 let ytIgnorePlay = false, player = null, ytReady = false, ytP = null, curVid = null, ytRemote = 0, baseT = 0, baseAt = 0, ytPoll = null, ytHb = null;
-let mvHostUid = 0, mvMembers = 2, mvAutoplayT = null, mvExpT = 0, mvExpAt = 0, mvExpPlaying = false;
+let mvHostUid = 0, mvMembers = 2, mvAutoplayT = null, mvExpT = 0, mvExpAt = 0, mvExpPlaying = false, mvGoneT = null, mvWaitIv = null, mvWaitShow = false;
 function loadYT() {
   if (window.YT && window.YT.Player) return Promise.resolve();
   if (!ytP) ytP = new Promise((res, rej) => { window.onYouTubeIframeAPIReady = res; loadScript('https://www.youtube.com/iframe_api').catch(rej); setTimeout(() => rej(new Error('timeout')), 15000); }).catch(e => { ytP = null; throw e; });
@@ -1302,10 +1260,11 @@ function enterMovieUI(meta) {
   }
 }
 function destroyPlayer() { try { if (player && player.destroy) player.destroy(); } catch {} player = null; ytReady = false; curVid = null; $('#mvHost').replaceChildren(); }
+function stopMvWait() { clearInterval(mvWaitIv); mvWaitIv = null; clearTimeout(mvGoneT); mvGoneT = null; }
 function exitMovieUI() {
   inMovie = false; mvFromChat = false; $('#chat').classList.remove('movie'); $('#movieBox').hidden = true; $('#mvGone').hidden = true;
   sheet('ytAskSheet', false);
-  clearInterval(ytPoll); clearInterval(ytHb); clearTimeout(mvAutoplayT); destroyPlayer();
+  clearInterval(ytPoll); clearInterval(ytHb); clearTimeout(mvAutoplayT); stopMvWait(); destroyPlayer();
 }
 const nowT = () => { try { return Math.round(player.getCurrentTime() * 10) / 10; } catch { return 0; } };
 const expectedLivePos = () => mvExpT + (mvExpPlaying ? (Date.now() - mvExpAt) / 1000 : 0);
@@ -1315,9 +1274,12 @@ function onYtState(e) {
   if (Date.now() < ytRemote || !curVid) return;
   if (e.data === 1) {
     mvExpT = nowT(); mvExpAt = Date.now(); mvExpPlaying = true;
+    baseT = mvExpT; baseAt = mvExpAt;
     send({ t: 'yt_play', ts: mvExpT }); $('#mvHint').hidden = true;
   } else if (e.data === 2) {
+    if (document.hidden) return; // ignore OS/browser background pause when switching apps
     mvExpT = nowT(); mvExpAt = Date.now(); mvExpPlaying = false;
+    baseT = mvExpT; baseAt = mvExpAt;
     send({ t: 'yt_pause', ts: mvExpT });
   }
 }
@@ -1328,20 +1290,40 @@ function onYtError() {
 function seekWatch() {
   if (!player || !ytReady || !curVid) return;
   let cur, st; try { cur = player.getCurrentTime(); st = player.getPlayerState(); } catch { return; }
+  if (st === 3) { baseT = cur; baseAt = Date.now(); return; } // skip while buffering
   const expected = baseT + (st === 1 ? (Date.now() - baseAt) / 1000 : 0);
-  if (Date.now() > ytRemote && Math.abs(cur - expected) > 1.6) {
+  if (Date.now() > ytRemote && Math.abs(cur - expected) > 1.8) {
     mvExpT = Math.round(cur * 10) / 10; mvExpAt = Date.now();
     send({ t: 'yt_seek', ts: mvExpT });
   }
   baseT = cur; baseAt = Date.now();
 }
-function makePlayer(id, startAt) {
+function makePlayer(id, startAt, shouldPlay = true) {
   return new Promise(res => {
     const host = document.createElement('div'); host.id = 'ytPlayer'; $('#mvHost').replaceChildren(host);
     player = new window.YT.Player('ytPlayer', {
       host: 'https://www.youtube-nocookie.com', width: '100%', height: '100%', videoId: id,
-      playerVars: { playsinline: 1, rel: 0, modestbranding: 1, autoplay: 1, start: Math.floor(startAt || 0), origin: location.origin },
-      events: { onReady: () => { ytReady = true; res(); }, onStateChange: onYtState, onError: onYtError }
+      playerVars: { playsinline: 1, rel: 0, modestbranding: 1, autoplay: shouldPlay ? 1 : 0, start: Math.floor(startAt || 0), origin: location.origin },
+      events: {
+        onReady: () => {
+          ytReady = true;
+          try {
+            if (shouldPlay) {
+              if (startAt > 0) player.seekTo(startAt, true);
+              player.playVideo();
+            } else {
+              player.cueVideoById(id, startAt || 0);
+            }
+          } catch {}
+          $('#mvMsg').hidden = true;
+          res();
+        },
+        onStateChange: e => {
+          if (e.data === 1 || e.data === 2 || e.data === 5) $('#mvMsg').hidden = true;
+          onYtState(e);
+        },
+        onError: onYtError
+      }
     });
   });
 }
@@ -1372,18 +1354,20 @@ function checkRemoteAutoplay() {
 }
 
 async function loadVideo(id, remote, startAt = 0, shouldPlay = true) {
-  curVid = id; $('#mvMsg').hidden = true; $('#mvHint').hidden = true;
+  curVid = id; $('#mvHint').hidden = true; showMv('Loading video…');
   mvExpT = startAt || 0; mvExpAt = Date.now(); mvExpPlaying = shouldPlay;
-  try { await loadYT(); } catch { curVid = null; return showMv('Could not load YouTube. Check your internet and try again.'); }
+  ytRemote = Date.now() + 8000; // hold lock while YT API / player initializes
+  try { await loadYT(); } catch { curVid = null; ytRemote = 0; return showMv('Could not load YouTube. Check your internet and try again.'); }
   if (!inMovie) return;
-  ytRemote = Date.now() + 600; ytIgnorePlay = true; setTimeout(() => { ytIgnorePlay = false; }, 4000);
+  ytIgnorePlay = true; setTimeout(() => { ytIgnorePlay = false; }, 5000);
   if (player && ytReady) {
     if (shouldPlay) player.loadVideoById(id, startAt || 0);
     else player.cueVideoById(id, startAt || 0);
+    $('#mvMsg').hidden = true;
   } else {
-    await makePlayer(id, startAt || 0);
-    if (!shouldPlay && player && ytReady) { try { player.pauseVideo(); } catch {} }
+    await makePlayer(id, startAt || 0, shouldPlay);
   }
+  ytRemote = Date.now() + 2000; // 2s echo lock AFTER player is ready
   baseT = startAt || 0; baseAt = Date.now();
   if (remote) {
     toast('Stranger loaded a video');
@@ -1426,17 +1410,38 @@ $('#ytAskNo').onclick = () => { sheet('ytAskSheet', false); send({ t: 'yt_deny' 
 function onMvPartnerLeft(m) {
   if (!inMovie) return;
   mvMembers = 1; mvHostUid = (m && m.hostUid) || myUid;
+  stopMvWait();
+  mvWaitShow = true;
   setStatus('Waiting for someone to join…');
+  mvWaitIv = setInterval(() => {
+    if (!inMovie || mvMembers !== 1) return stopMvWait();
+    mvWaitShow = !mvWaitShow;
+    setStatus(mvWaitShow ? 'Waiting for someone to join…' : '');
+  }, 4000);
   $('#mvGone').hidden = false;
   $('#mvReportBtn').disabled = false; $('#mvReportBtn').textContent = '🚩 Report';
+  mvGoneT = setTimeout(() => { $('#mvGone').hidden = true; }, 5000);
 }
 function onMvJoined(m) {
   if (!inMovie) return;
   mvMembers = (m && m.members) || 2;
   mvHostUid = (m && m.hostUid) || mvHostUid;
+  stopMvWait();
   setStatus('');
   $('#mvGone').hidden = true;
   sysChip('— New stranger joined —');
+  if (mvHostUid === myUid && curVid && player && ytReady) {
+    try {
+      if (player.getPlayerState() === 1) {
+        send({ t: 'yt_hb', ts: nowT() });
+        setTimeout(() => {
+          if (inMovie && mvHostUid === myUid && curVid && player && ytReady) {
+            try { if (player.getPlayerState() === 1) send({ t: 'yt_hb', ts: nowT() }); } catch {}
+          }
+        }, 2000);
+      }
+    } catch {}
+  }
 }
 $('#mvReportBtn').onclick = () => { reportTarget = 'last'; sheet('reportSheet', true); };
 
@@ -1458,15 +1463,23 @@ function onYt(m) {
   }
   if (!player || !ytReady || !curVid) return;
   if (m.t === 'yt_hb') {
+    mvExpT = m.ts; mvExpAt = Date.now(); mvExpPlaying = true;
     try {
-      if (Math.abs(player.getCurrentTime() - m.ts) > 2.5) {
-        ytRemote = Date.now() + 600;
-        player.seekTo(m.ts, true);
+      const st = player.getPlayerState();
+      const off = Math.abs(player.getCurrentTime() - m.ts) > 2.5;
+      if (off || st !== 1) {
+        ytRemote = Date.now() + 1500;
+        if (off) player.seekTo(m.ts, true);
+        if (st !== 1) {
+          player.playVideo();
+          checkRemoteAutoplay();
+        }
+        baseT = m.ts; baseAt = Date.now();
       }
     } catch {}
     return;
   }
-  ytRemote = Date.now() + 700;
+  ytRemote = Date.now() + 1500;
   const far = (ts, d) => { try { return Math.abs(player.getCurrentTime() - ts) > d; } catch { return false; } };
   try {
     if (m.t === 'yt_play') {
@@ -1537,7 +1550,20 @@ $('#themeBtn').onclick = () => setTheme(document.documentElement.dataset.theme =
 setTheme(store.get('theme', matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
 
 /* ---------- start ---------- */
-document.addEventListener('visibilitychange', () => { if (!document.hidden && ws && ws.readyState > 1) connect(); });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && ws && ws.readyState > 1) connect();
+  if (!document.hidden && inMovie && curVid && player && ytReady && mvExpPlaying) {
+    try {
+      if (player.getPlayerState() !== 1) {
+        ytRemote = Date.now() + 1500;
+        player.seekTo(expectedLivePos(), true);
+        player.playVideo();
+        baseT = expectedLivePos(); baseAt = Date.now();
+        checkRemoteAutoplay();
+      }
+    } catch {}
+  }
+});
 if (window.visualViewport) visualViewport.addEventListener('resize', () => { if ($('#chat').classList.contains('on')) { const b = $('#msgs'); b.scrollTop = b.scrollHeight; } });
 pollStats(); setInterval(pollStats, 6000);
 })();
