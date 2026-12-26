@@ -166,7 +166,7 @@ let statsCache = { at: 0, body: { online: 0, adda: 0 } };
 function addaCount() { let adda = 0; for (const r of rooms.values()) adda += r.members.size; return adda; }
 function stats() {
   const now = Date.now();
-  if (now - statsCache.at > 1000) statsCache = { at: now, body: { online: wss.clients.size, adda: addaCount() } };
+  if (now - statsCache.at > 1000) statsCache = { at: now, body: { online: publicOnline(), adda: addaCount() } };
   return statsCache.body;
 }
 
@@ -224,9 +224,18 @@ const floodBlocked = new Map();   // ip -> time until we ignore it
 let nextId = 1, nextRoom = 1, nextMovieRoom = 1;
 const S = {
   boot: Date.now(), conn: 0, chats: 0, day: '', dayConn: 0, dayChats: 0, dayReports: 0,
-  peakOnlineToday: 0, movieToday: 0, movieBoot: 0,
+  peakOnlineToday: 0, movieToday: 0, movieBoot: 0, botMatchesToday: 0,
   blockedProfanity: 0, blockedBlank: 0, blockedLink: 0, blockedPhone: 0
 };
+const reportedMeta = new Map();   // token -> { ip, lastReason, at }
+const counterCfg = { on: false, min: 1, max: 30 };
+let fakeOnline = 15;
+const botCfg = { on: false, waitMs: 10000, autoOffAt: 10, maxPerSession: 2 };
+function publicOnline() {
+  const real = wss ? wss.clients.size : 0;
+  if (!counterCfg.on || real >= counterCfg.max) return real;
+  return Math.max(real, Math.min(counterCfg.max, Math.max(counterCfg.min, fakeOnline)));
+}
 const banLog = [];                // newest at the end: { at, kind, reason, id }
 const banReasonByKey = new Map(); // token (or ip) -> why it was banned
 const strikes = new Map();        // token -> { n, t } bad-word strikes
@@ -236,7 +245,7 @@ function rollDay() {
   const d = bdDay();
   if (S.day !== d) {
     S.day = d; S.dayConn = 0; S.dayChats = 0; S.dayReports = 0;
-    S.peakOnlineToday = wss ? wss.clients.size : 0; S.movieToday = 0;
+    S.peakOnlineToday = wss ? wss.clients.size : 0; S.movieToday = 0; S.botMatchesToday = 0;
     S.blockedProfanity = 0; S.blockedBlank = 0; S.blockedLink = 0; S.blockedPhone = 0;
   }
 }
@@ -266,10 +275,22 @@ function adminStats() {
   for (const [k, until] of bans) if (until > now) list.push({ id: shortId(k), until, reason: banReasonByKey.get(k) || 'ban' });
   for (const [k, until] of ipBans) if (until > now) list.push({ id: 'ip-' + shortId(k), until, reason: banReasonByKey.get('ip:' + k) || 'ban' });
   list.sort((a, b) => b.until - a.until);
+  const repList = [];
+  for (const [k, m] of reports) {
+    if (!m.size) continue;
+    const meta = reportedMeta.get(k) || {};
+    repList.push({ id: shortId(k), count: m.size, max: BAN_AFTER + 1, reason: meta.lastReason || 'report', at: meta.at || 0 });
+  }
+  repList.sort((a, b) => b.count - a.count || b.at - a.at);
   return {
-    realOnline: wss.clients.size, adda, chats1on1: Math.floor(paired / 2),
+    realOnline: wss.clients.size, displayOnline: publicOnline(),
+    adda, chats1on1: Math.floor(paired / 2),
     activeMovieRooms: movieRooms.size, inMovieRooms: inMovie,
     movieSessions: { today: S.movieToday, boot: S.movieBoot },
+    botMatchesToday: S.botMatchesToday,
+    counterCfg: Object.assign({}, counterCfg),
+    botCfg: Object.assign({}, botCfg),
+    reportedUsers: repList.slice(0, 50),
     peakOnlineToday: Math.max(S.peakOnlineToday, wss.clients.size),
     queues: { bd: queues.bd.length, global: queues.global.length, movie: queues.movie.length },
     blockedToday: { profanity: S.blockedProfanity, blank: S.blockedBlank, link: S.blockedLink, phone: S.blockedPhone },
@@ -344,6 +365,46 @@ function handleAdmin(req, res, origin, url) {
     adminJson(res, origin, 200, { ok: true, paused: addaSoundsPaused });
     return true;
   }
+  if (isPost && sub === '/api/ban') {
+    if (!ajax || !adminAuthed(req)) { adminJson(res, origin, 401, { ok: false }); return true; }
+    let body = ''; req.on('data', d => { body += d; if (body.length > 1000) req.destroy(); });
+    req.on('end', () => {
+      let id = ''; try { id = String(JSON.parse(body).id || ''); } catch {}
+      let banned = 0;
+      for (const k of [...reports.keys()]) {
+        if (shortId(k) === id) {
+          const meta = reportedMeta.get(k) || {};
+          banUser({ tok: k, ip: meta.ip || '' }, 'admin 24h ban');
+          banned++;
+        }
+      }
+      adminJson(res, origin, 200, { ok: true, banned });
+    });
+    return true;
+  }
+  if (isPost && sub === '/api/config') {
+    if (!ajax || !adminAuthed(req)) { adminJson(res, origin, 401, { ok: false }); return true; }
+    let body = ''; req.on('data', d => { body += d; if (body.length > 2000) req.destroy(); });
+    req.on('end', () => {
+      let j = {}; try { j = JSON.parse(body) || {}; } catch {}
+      if (j.counterCfg && typeof j.counterCfg === 'object') {
+        const min = Math.max(1, Math.min(1000, Math.round(+j.counterCfg.min || 1)));
+        const max = Math.max(min, Math.min(1000, Math.round(+j.counterCfg.max || 30)));
+        counterCfg.on = !!j.counterCfg.on;
+        counterCfg.min = min;
+        counterCfg.max = max;
+        if (fakeOnline < min || fakeOnline > max) fakeOnline = Math.round((min + max) / 2);
+        scheduleOnline();
+      }
+      if (j.botCfg && typeof j.botCfg === 'object') {
+        botCfg.on = !!j.botCfg.on;
+        botCfg.autoOffAt = Math.max(1, Math.min(1000, Math.round(+j.botCfg.autoOffAt || 10)));
+        botCfg.waitMs = Math.max(3000, Math.min(60000, Math.round(+j.botCfg.waitMs || 10000)));
+      }
+      adminJson(res, origin, 200, { ok: true, counterCfg, botCfg });
+    });
+    return true;
+  }
   adminJson(res, origin, 404, { ok: false }); return true; // anything else under the secret path
 }
 
@@ -365,7 +426,7 @@ const wss = new WebSocketServer({
 
 const INSTANT_BELOW = 200;   // under 200 people: counters update right away. From 200: only the 10-second batch (stays light for thousands).
 let bcTimer = null;
-function broadcastOnline() { const body = JSON.stringify({ t: 'online', n: wss.clients.size, g: addaCount() }); wss.clients.forEach(c => { if (c.readyState === 1) c.send(body); }); }
+function broadcastOnline() { const body = JSON.stringify({ t: 'online', n: publicOnline(), g: addaCount() }); wss.clients.forEach(c => { if (c.readyState === 1) c.send(body); }); }
 function scheduleOnline() { // joins and leaves are combined into one message every 0.4-0.8 seconds
   if (wss.clients.size >= INSTANT_BELOW || bcTimer) return;
   bcTimer = setTimeout(() => { bcTimer = null; broadcastOnline(); }, 400 + Math.random() * 400);
@@ -402,6 +463,10 @@ function leaveMovieRoom(c, notify = true) {
   }
   const rem = r.members[0];
   const now = Date.now();
+  if (r.state.videoId) {
+    r.state.time = currentRoomTime(r);
+    r.state.updatedAt = now;
+  }
   rem.partner = null; rem.pair = null;
   rem.last = { tok: c.tok, ip: c.ip, at: now, reported: false };
   c.last = { tok: rem.tok, ip: rem.ip, at: now, reported: false };
@@ -409,6 +474,7 @@ function leaveMovieRoom(c, notify = true) {
   if (notify) send(rem, { t: 'mv_partner_left', hostUid: rem.id });
 }
 function unpair(c, notify = true) {
+  if (c.bot) { endBotChat(c, false); return; }
   if (c.movieRoom) { leaveMovieRoom(c, notify); return; }
   const p = c.partner;
   if (c.pair && c.pair.movie && c.pair.movie.timer) { clearTimeout(c.pair.movie.timer); c.pair.movie.timer = null; }
@@ -493,8 +559,108 @@ function tryMatch(c) {
   }
   const q = queues[c.mode];
   const idx = q.findIndex(o => compatible(c, o));
-  if (idx === -1) { if (!q.includes(c)) q.push(c); send(c, { t: 'waiting' }); return; }
+  if (idx === -1) { if (!q.includes(c)) { c.queuedAt = Date.now(); q.push(c); } send(c, { t: 'waiting' }); return; }
   pair(c, q.splice(idx, 1)[0]);
+}
+
+/* ---- smart fallback bot (1-on-1 last resort, lightweight rule-based) ---- */
+const BOT_PERSONAS = [
+  { id: 0, opener: 'hi', waitFirst: false, loc: 'dhaka' },
+  { id: 1, opener: 'assalamu alaikum', waitFirst: false, loc: 'chittagong' },
+  { id: 2, opener: 'basha kothay?', waitFirst: false, loc: 'sylhet' },
+  { id: 3, opener: 'ki obostha?', waitFirst: false, loc: 'rajshahi' },
+  { id: 4, opener: 'ei mode e keu ase?', waitFirst: false, loc: 'dhaka' },
+  { id: 5, opener: '', waitFirst: true, loc: 'khulna' }
+];
+const pickArr = a => a[Math.floor(Math.random() * a.length)];
+function botReplyFor(text, persona, turn) {
+  const s = String(text || '').toLowerCase();
+  if (/\b(salam|assalamu|aoa)\b|সালাম/.test(s)) return pickArr(['walaikum salam', 'walaikum salam, kemon acho?']);
+  if (/\b(hi|hello|hey|hlw|hlo)\b|হাই|হ্যালো/.test(s)) return pickArr(['hey', 'hi', 'ki khobor?', 'hi, kemon acho?']);
+  if (/\b(kemon|kmn|how are|hr u|obostha)\b|কেমন|অবস্থা/.test(s)) return pickArr(['valo, tumi?', 'alhamdulillah valo', 'cholche, tomar ki khobor?']);
+  if (/\b(kothay|basha|thako|where|from|city|area)\b|কোথায়|কোথায়|বাসা/.test(s)) return pickArr([persona.loc + ', tumi?', persona.loc + ' theke', 'bd thekei, tumi?']);
+  if (/\b(age|boyos|m or f|male|female|chele|meye|asl)\b|বয়স|বয়স|ছেলে|মেয়ে|মেয়ে/.test(s)) return pickArr(['student, tumi?', 'age diye ki hobe', 'guess koro']);
+  if (/\b(ki koro|wyd|what.*doing|korcho|korso)\b|কী কর|কি কর/.test(s)) return pickArr(['kisu na, time pass', 'phone chalaissi', 'bored hoye aschi']);
+  if (/\b(name|naam|nam ki)\b|নাম/.test(s)) return pickArr(['anonymous thakai valo na?', 'random ekjon']);
+  if (turn >= 2 || Math.random() < 0.35) return null;
+  return pickArr(['hmm', 'accha', 'bujhlam', 'oh accha']);
+}
+function endBotChat(c, notify) {
+  if (!c || !c.bot) return;
+  for (const t of c.bot.timers) clearTimeout(t);
+  c.bot = null; c.pair = null;
+  if (notify) send(c, { t: 'partner_left' });
+}
+function startBotChat(c) {
+  if (!c || c.readyState !== 1) return;
+  if (!c.usedBotPersonas) c.usedBotPersonas = new Set();
+  let pool = BOT_PERSONAS.filter(p => !c.usedBotPersonas.has(p.id));
+  if (!pool.length) { c.usedBotPersonas.clear(); pool = BOT_PERSONAS; }
+  const persona = pickArr(pool);
+  c.usedBotPersonas.add(persona.id);
+  c.botCount = (c.botCount || 0) + 1;
+  c.bot = { persona, turns: 0, maxTurns: 2 + Math.floor(Math.random() * 2), timers: [] };
+  c.pair = { t0: Date.now(), n: 0, kind: 'chat', game: null, movie: null };
+  rollDay(); S.botMatchesToday++;
+  send(c, { t: 'matched', kind: 'chat' });
+  if (!persona.waitFirst && persona.opener) {
+    const t1 = setTimeout(() => {
+      if (!c.bot) return;
+      send(c, { t: 'typing', on: true, kind: 'text', nick: '' });
+      const t2 = setTimeout(() => {
+        if (!c.bot) return;
+        send(c, { t: 'typing', on: false, kind: 'text', nick: '' });
+        send(c, { t: 'msg', id: 'b' + Date.now(), kind: 'text', body: persona.opener, dur: 0, ts: Date.now() });
+      }, 1300 + Math.random() * 1200);
+      c.bot.timers.push(t2);
+    }, 1000 + Math.random() * 1000);
+    c.bot.timers.push(t1);
+  }
+}
+function handleBotMessage(c, id, body) {
+  const b = c.bot; if (!b) return;
+  b.turns++;
+  const tSeen = setTimeout(() => { if (c.bot === b) send(c, { t: 'seen', id }); }, 600);
+  b.timers.push(tSeen);
+  if (b.turns >= b.maxTurns) {
+    const sayBye = Math.random() < 0.5;
+    if (sayBye) {
+      const t1 = setTimeout(() => {
+        if (c.bot !== b) return;
+        send(c, { t: 'typing', on: true, kind: 'text', nick: '' });
+        const t2 = setTimeout(() => {
+          if (c.bot !== b) return;
+          send(c, { t: 'typing', on: false, kind: 'text', nick: '' });
+          send(c, { t: 'msg', id: 'b' + Date.now(), kind: 'text', body: pickArr(['ektu kaj ase pore kotha hobe', 'brb']), dur: 0, ts: Date.now() });
+          const t3 = setTimeout(() => endBotChat(c, true), 1200);
+          b.timers.push(t3);
+        }, 1200);
+        b.timers.push(t2);
+      }, 900);
+      b.timers.push(t1);
+    } else {
+      const tLeave = setTimeout(() => endBotChat(c, true), 1500 + Math.random() * 1200);
+      b.timers.push(tLeave);
+    }
+    return;
+  }
+  const reply = botReplyFor(body, b.persona, b.turns);
+  if (!reply) {
+    const tLeave = setTimeout(() => endBotChat(c, true), 1400 + Math.random() * 1000);
+    b.timers.push(tLeave);
+    return;
+  }
+  const t1 = setTimeout(() => {
+    if (c.bot !== b) return;
+    send(c, { t: 'typing', on: true, kind: 'text', nick: '' });
+    const t2 = setTimeout(() => {
+      if (c.bot !== b) return;
+      send(c, { t: 'typing', on: false, kind: 'text', nick: '' });
+      send(c, { t: 'msg', id: 'b' + Date.now(), kind: 'text', body: reply, dur: 0, ts: Date.now() });
+    }, 1200 + Math.random() * 1500);
+    b.timers.push(t2);
+  }, 900 + Math.random() * 800);
+  b.timers.push(t1);
 }
 setInterval(() => { // every 1.5 seconds: pair up anybody who is waiting together (fast matching)
   // First try putting waiting movie seekers into any 1-seat movie rooms
@@ -520,7 +686,32 @@ setInterval(() => { // every 1.5 seconds: pair up anybody who is waiting togethe
       }
     }
   }
+  // Smart fallback bot: only if enabled, real online < autoOffAt, and single human waited >= waitMs
+  if (botCfg.on && wss.clients.size < botCfg.autoOffAt) {
+    const now = Date.now();
+    for (const mode of ['bd', 'global']) {
+      const q = queues[mode];
+      if (q.length === 1) {
+        const c = q[0];
+        if (now - (c.queuedAt || now) >= botCfg.waitMs && (c.botCount || 0) < botCfg.maxPerSession) {
+          q.splice(0, 1);
+          startBotChat(c);
+        }
+      }
+    }
+  }
 }, 1500);
+
+// Smooth display online counter drift (behaves identically to real users joining/leaving)
+setInterval(() => {
+  if (!counterCfg.on || wss.clients.size >= counterCfg.max) return;
+  const step = (counterCfg.max - counterCfg.min) > 40 ? (Math.floor(Math.random() * 5) - 2) : (Math.floor(Math.random() * 3) - 1);
+  const next = Math.max(wss.clients.size, Math.max(counterCfg.min, Math.min(counterCfg.max, fakeOnline + step)));
+  if (next !== fakeOnline) {
+    fakeOnline = next;
+    scheduleOnline();
+  }
+}, 5500);
 
 /* ---- Adda group rooms ---- */
 function toRoom(room, obj, except) { const s = JSON.stringify(obj); for (const m of room.members) if (m !== except && m.readyState === 1) m.send(s); }
@@ -592,7 +783,7 @@ function banUser(target, why) {
   const until = Date.now() + BAN_MS;
   bans.set(target.tok, until); banReasonByKey.set(target.tok, why);
   if (BAN_BY_IP && target.ip) { ipBans.set(target.ip, until); banReasonByKey.set('ip:' + target.ip, why); }
-  reports.delete(target.tok); strikes.delete(target.tok);
+  reports.delete(target.tok); reportedMeta.delete(target.tok); strikes.delete(target.tok);
   logEvent('ban', why, shortId(target.tok));
   console.log(new Date().toISOString(), 'BAN 24h', why);
   for (const c of wss.clients) {
@@ -605,6 +796,7 @@ function addReport(target, reporterTok, reason) {
   let m = reports.get(target.tok); if (!m) { m = new Map(); reports.set(target.tok, m); }
   m.set(reporterTok, now); // one person's reports count once
   for (const [k, t] of m) if (now - t > REPORT_WINDOW) m.delete(k);
+  reportedMeta.set(target.tok, { ip: target.ip || '', lastReason: String(reason || 'report').slice(0, 20), at: now });
   rollDay(); S.dayReports++; logEvent('report', String(reason || 'report').slice(0, 20) + ' (' + m.size + '/6)', shortId(target.tok));
   console.log(new Date().toISOString(), 'REPORT', String(reason || '').slice(0, 20), 'count=' + m.size);
   if (m.size > BAN_AFTER) banUser(target, '5-report ban');
@@ -634,16 +826,16 @@ wss.on('connection', (ws, req) => {
   ws.tok = 'ws' + ws.id;
   ws.ip = clientIp(req);
   ws.mode = 'bd';
-  ws.partner = null; ws.pair = null; ws.room = null; ws.movieRoom = null; ws.nick = '';
+  ws.partner = null; ws.pair = null; ws.room = null; ws.movieRoom = null; ws.bot = null; ws.nick = '';
   ws.blocked = new Set(); ws.recent = new Map();
   ws.hits = []; ws.ytEvents = []; ws.isAlive = true;
   ws.lastAct = Date.now(); ws.lastText = 0; ws.lastVoice = 0; ws.joinedAt = 0; ws.last = null;
-  ws.lastAddaNorm = ''; ws.addaRepeat = 0;
+  ws.lastAddaNorm = ''; ws.addaRepeat = 0; ws.botCount = 0; ws.queuedAt = 0;
   rollDay(); S.conn++; S.dayConn++;
   if (wss.clients.size > S.peakOnlineToday) S.peakOnlineToday = wss.clients.size;
   connPerIp.set(ws.ip, (connPerIp.get(ws.ip) || 0) + 1);
   ws.on('pong', () => { ws.isAlive = true; });
-  send(ws, { t: 'online', n: wss.clients.size, g: addaCount() }); scheduleOnline(); // the new person sees the exact number, including themselves
+  send(ws, { t: 'online', n: publicOnline(), g: addaCount() }); scheduleOnline(); // the new person sees the exact number, including themselves
 
   ws.on('message', (raw) => {
     const now = Date.now();
@@ -698,7 +890,7 @@ wss.on('connection', (ws, req) => {
           break;
         }
         case 'msg': {
-          if (!ws.room && !ws.partner && !ws.movieRoom) return;
+          if (!ws.room && !ws.partner && !ws.movieRoom && !ws.bot) return;
           const kind = m.kind, id = m.id, inRoom = !!ws.room, inMovie = !!ws.movieRoom;
           let body = m.body;
           if (typeof body !== 'string' || typeof id !== 'string' || id.length > 40) return;
@@ -761,6 +953,8 @@ wss.on('connection', (ws, req) => {
               ws.room.history.push({ id, kind: 'text', body, from: out.from, ts: now });
               if (ws.room.history.length > HISTORY_MAX) ws.room.history.shift();
             }
+          } else if (ws.bot) {
+            if (kind === 'text') handleBotMessage(ws, id, body);
           } else {
             send(ws.partner, out);
             if (ws.pair) {
