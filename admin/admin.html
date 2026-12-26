@@ -25,10 +25,34 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:7px 4px;b
 <div id="dash">
   <h2>Live now (real people)</h2>
   <div class="grid">
-    <div class="card"><div class="n" id="s_online">-</div><div class="l">Online users (Peak today: <b id="s_peak">-</b>)</div></div>
+    <div class="card"><div class="n" id="s_online">-</div><div class="l">Real online (Public: <b id="s_disp">-</b> · Peak: <b id="s_peak">-</b>)</div></div>
     <div class="card"><div class="n" id="s_adda">-</div><div class="l">In Adda group</div></div>
     <div class="card"><div class="n" id="s_chats">-</div><div class="l">Active 1-on-1 chats</div></div>
     <div class="card"><div class="n" id="s_bans">-</div><div class="l">Active 24h bans</div></div>
+  </div>
+  <h2>Display Online Counter &amp; Fallback Bot</h2>
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <b>Display Online Range (1–1000)</b>
+      <label style="font-size:13px;cursor:pointer"><input type="checkbox" id="c_on" style="width:auto;margin:0 5px 0 0">Enabled</label>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px">
+      <input id="c_min" type="number" min="1" max="1000" placeholder="Min (1-1000)" style="margin:0">
+      <span class="mut">to</span>
+      <input id="c_max" type="number" min="1" max="1000" placeholder="Max (1-1000)" style="margin:0">
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;padding-top:8px;border-top:1px solid #2a3942">
+      <b>Smart Fallback Bot (1-on-1 last resort)</b>
+      <label style="font-size:13px;cursor:pointer"><input type="checkbox" id="b_on" style="width:auto;margin:0 5px 0 0">Enabled</label>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px">
+      <div style="flex:1"><div class="mut">Auto-off when real ≥</div><input id="b_off" type="number" min="1" max="1000" style="margin:4px 0 0"></div>
+      <div style="flex:1"><div class="mut">Wait sec before bot</div><input id="b_wait" type="number" min="3" max="60" style="margin:4px 0 0"></div>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <span class="mut">Bot matches today: <b id="s_bots">-</b></span>
+      <button id="btnSaveCfg">Save settings</button>
+    </div>
   </div>
   <h2>Movie Rooms &amp; Queues</h2>
   <div class="grid">
@@ -57,6 +81,8 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:7px 4px;b
     <div class="card"><div class="n" id="s_ch_b">-</div><div class="l">Chats started since start</div></div>
   </div>
   <div class="mut" style="margin-top:8px" id="s_meta"></div>
+  <h2>Reported users (24 hours)</h2>
+  <div class="card"><table><thead><tr><th>ID</th><th>Reports</th><th>Reason</th><th></th></tr></thead><tbody id="repRows"></tbody></table><div class="mut" id="noReps">No reported users</div></div>
   <h2>Active bans (24 hours)</h2>
   <div class="card"><table><thead><tr><th>ID</th><th>Reason</th><th>Left</th><th></th></tr></thead><tbody id="banRows"></tbody></table><div class="mut" id="noBans">No active bans</div></div>
   <h2>Moderation log (newest first)</h2>

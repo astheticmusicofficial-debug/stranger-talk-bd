@@ -3,7 +3,7 @@
   const $ = s => document.querySelector(s);
   const base = location.pathname.replace(/\/+$/, '');
   const hdr = { 'Content-Type': 'application/json', 'X-Admin': '1' };
-  let timer = null;
+  let timer = null, cfgInit = false;
   const fmtLeft = ms => { const s = Math.max(0, Math.round(ms / 1000)); return Math.floor(s / 3600) + 'h ' + String(Math.floor(s % 3600 / 60)).padStart(2, '0') + 'm'; };
   const clock = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const cell = (tr, text) => { const td = document.createElement('td'); td.textContent = text; tr.appendChild(td); return td; };
@@ -18,7 +18,13 @@
 
   async function refresh() {
     let d; try { d = await api('/api/stats'); } catch { return; }
-    $('#s_online').textContent = d.realOnline; $('#s_peak').textContent = d.peakOnlineToday;
+    $('#s_online').textContent = d.realOnline; $('#s_disp').textContent = d.displayOnline; $('#s_peak').textContent = d.peakOnlineToday;
+    $('#s_bots').textContent = d.botMatchesToday || 0;
+    if (!cfgInit && d.counterCfg && d.botCfg) {
+      cfgInit = true;
+      $('#c_on').checked = !!d.counterCfg.on; $('#c_min').value = d.counterCfg.min; $('#c_max').value = d.counterCfg.max;
+      $('#b_on').checked = !!d.botCfg.on; $('#b_off').value = d.botCfg.autoOffAt; $('#b_wait').value = Math.round(d.botCfg.waitMs / 1000);
+    }
     $('#s_adda').textContent = d.adda; $('#s_chats').textContent = d.chats1on1; $('#s_bans').textContent = d.activeBans;
     $('#s_mv_rooms').textContent = d.activeMovieRooms; $('#s_mv_in').textContent = d.inMovieRooms;
     $('#s_mv_sess').textContent = d.movieSessions.today + ' / ' + d.movieSessions.boot;
@@ -32,6 +38,15 @@
     $('#s_conn_t').textContent = d.connections.today; $('#s_conn_b').textContent = d.connections.boot;
     $('#s_ch_t').textContent = d.chatsStarted.today; $('#s_ch_b').textContent = d.chatsStarted.boot;
     $('#s_meta').textContent = 'Reports today: ' + d.reportsToday + ' · Server running for ' + Math.round(d.uptimeMin) + ' min · numbers are in memory and reset when the server restarts';
+    const rb = $('#repRows'); rb.textContent = '';
+    (d.reportedUsers || []).forEach(r => {
+      const tr = document.createElement('tr'); cell(tr, r.id); cell(tr, r.count + '/' + r.max); cell(tr, r.reason);
+      const td = document.createElement('td'); const bt = document.createElement('button'); bt.className = 'd'; bt.textContent = 'Ban 24h';
+      bt.onclick = async () => { bt.disabled = true; await api('/api/ban', { id: r.id }); refresh(); };
+      td.appendChild(bt); tr.appendChild(td); tbOrRb(tr, rb);
+    });
+    function tbOrRb(tr, el) { el.appendChild(tr); }
+    $('#noReps').style.display = (d.reportedUsers && d.reportedUsers.length) ? 'none' : '';
     const tb = $('#banRows'); tb.textContent = '';
     d.bans.forEach(b => {
       const tr = document.createElement('tr'); cell(tr, b.id); cell(tr, b.reason); cell(tr, fmtLeft(b.until - Date.now()));
@@ -56,5 +71,13 @@
   $('#out').onclick = async () => { await fetch(base + '/logout', { method: 'POST', headers: hdr }); showLogin(); };
   $('#btnClearAdda').onclick = async () => { const b = $('#btnClearAdda'); b.disabled = true; await api('/api/adda/clear', {}); b.disabled = false; refresh(); };
   $('#btnToggleSounds').onclick = async () => { const b = $('#btnToggleSounds'); b.disabled = true; await api('/api/adda/sounds', {}); b.disabled = false; refresh(); };
+  $('#btnSaveCfg').onclick = async () => {
+    const b = $('#btnSaveCfg'); b.disabled = true;
+    await api('/api/config', {
+      counterCfg: { on: $('#c_on').checked, min: +$('#c_min').value || 1, max: +$('#c_max').value || 30 },
+      botCfg: { on: $('#b_on').checked, autoOffAt: +$('#b_off').value || 10, waitMs: (+$('#b_wait').value || 10) * 1000 }
+    });
+    cfgInit = false; b.disabled = false; refresh();
+  };
   fetch(base + '/api/stats', { headers: hdr, cache: 'no-store' }).then(r => { if (r.ok) showDash(); });
 })();
