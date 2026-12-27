@@ -68,5 +68,12 @@ NEW IN v3.5
     upgraded profanity/violence/sexual filter (badwords.json).
   - Adda: 20 unique animal emoji names, own name visible, post-leave report (10 min), 30s/5m rejoin cooldown, 8 meme sounds.
   - Admin panel: Movie Room stats, Peak Online, Queue counts, Safety blocked stats, Clear Adda History & Pause/Resume Adda Sounds.
-  Upload these changed/new files: server.js, badwords.json, README.txt, admin/admin.html, admin/admin.js,
-  public/index.html, public/style.css, public/app.js, public/rules.js, public/sounds/ (3 new mp3s).
+  - Movie Room Ghost-Room & Auto-Skip fixes (client pagehide leave, dead-socket pruning, 2-ping tolerance).
+  - Premium Dark-Emerald Home UI + Truth & Dare with Suggestion button.
+  - Optional Account (username + password + recovery code) + No-Drop Friend Requests + Live Online Status + Movie/Chat Invites.
+  - Database env var for Render Free (e.g. Supabase or Neon PostgreSQL Free):
+      DATABASE_URL = postgresql://...   (if unset, uses in-memory storage for local testing)
+  - Optional YouTube Data API v3 key (for live Ready Playlists & 24h cached Search in Movie Room):
+      YT_API_KEY   = AIza...            (if unset, Ready Playlists use built-in curated fallback)
+  Upload these changed/new files: server.js, db.js, badwords.json, package.json, package-lock.json, README.txt, admin/admin.html, admin/admin.js,
+  public/index.html, public/style.css, public/app.js, public/rules.js, public/privacy.html, public/terms.html, public/sounds/ (3 new mp3s).
