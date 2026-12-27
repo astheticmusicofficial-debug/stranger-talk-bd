@@ -114,7 +114,7 @@
     </div>
   </div>
   <div class="moviebox" id="movieBox" hidden>
-    <div class="mv-bar"><input id="ytInput" type="text" inputmode="url" placeholder="Paste YouTube link here" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="200"><button id="ytPlay">▶ Play</button></div>
+    <div class="mv-bar"><div class="mv-inwrap"><input id="ytInput" type="text" inputmode="url" placeholder="Paste YouTube link here" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="200"><button class="mv-paste" id="ytPaste" type="button" aria-label="Paste link" title="Paste link"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div><button id="ytPlay">▶ Play</button></div>
     <div class="mv-player"><div class="mv-host" id="mvHost"></div><div class="mv-msg" id="mvMsg">Paste a YouTube link above and press Play. You both watch together.</div><button class="mv-hint" id="mvHint" hidden>🔊 Tap to turn on the sound</button></div>
     <div class="mv-gone" id="mvGone" hidden><span>Stranger left. You can keep watching. Someone new can join.</span><button class="repbtn" id="mvReportBtn">🚩 Report</button></div>
   </div>
@@ -185,6 +185,7 @@
     <div id="frTabProfile" hidden>
       <p id="frSub" style="margin-bottom:10px"></p>
       <div id="frProfileInfo"></div>
+      <div class="del-acc-wrap" id="delAccWrap" hidden><button class="del-acc-btn" id="delAccBtn" type="button">Delete Account</button></div>
     </div>
   </div>
   <div class="btns" style="margin-top:12px"><button class="s" id="frLogoutBtn" hidden>Log out</button><button class="s" id="frAuthBtn" hidden>Log in / Sign up</button><button class="p" data-close>Close</button></div>
@@ -230,6 +231,7 @@
 
 <div class="sheet" id="dotsSheet"><div class="card"><h3>Options</h3>
 <div class="opt"><div><b>Message sounds</b><small>Play a sound when you send or get a message</small></div><button class="sw" id="soundSw" role="switch" aria-checked="true" aria-label="Message sounds"><i></i></button></div>
+<div class="opt" id="mvMuteOpt"><div><b>Watch Together SFX</b><small>Play join and leave sounds in Movie Room</small></div><button class="sw" id="mvMuteSw" role="switch" aria-checked="true" aria-label="Watch Together SFX"><i></i></button></div>
 <div class="opt"><div><b>Theme</b><small>Day or night mode</small></div><div class="seg2" id="themeSeg"><button data-th="light">☀️ Day</button><button data-th="dark">🌙 Night</button></div></div>
 <p class="hint" id="groupHint" style="display:none">To report someone in the group, press and hold their message, then choose Report.</p>
 <div class="reasons" id="dotsChatOpts" style="display:none">
@@ -253,6 +255,20 @@
 <button data-r="abuse">⚠️ Abuse or harassment<small>Threats, insults, sexual or hateful messages</small></button>
 <button data-r="unsafe">🚨 Underage or unsafe<small>Seems under 18, or someone may be in danger</small></button>
 </div><div class="btns"><button class="s" data-close>Cancel</button></div></div></div>
+
+<div class="sheet top-sheet" id="confirmSheet"><div class="card">
+  <h3 id="confirmTitle">Confirm</h3>
+  <p id="confirmMsg"></p>
+  <div class="btns"><button class="s" id="confirmCancel">Cancel</button><button class="p danger" id="confirmOk">Confirm</button></div>
+</div></div>
+
+<div class="sheet top-sheet" id="delAccSheet"><div class="card">
+  <h3>Delete your account?</h3>
+  <p>This will permanently delete your account, friends list, and pending requests. This cannot be undone.</p>
+  <input class="inpbox" id="delAccPass" type="password" placeholder="Enter your password to confirm" autocomplete="current-password">
+  <div class="errtxt" id="delAccErr"></div>
+  <div class="btns"><button class="s" id="delAccCancel">Cancel</button><button class="p danger" id="delAccOk">Confirm Delete</button></div>
+</div></div>
 
 <div id="viewer"><img alt="Photo"></div>
 <div id="toast"></div>
