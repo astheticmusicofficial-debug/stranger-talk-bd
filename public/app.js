@@ -74,21 +74,41 @@ function sndLeft() { // soft falling notes when the stranger leaves
   if (!sndOn) return; tone(659.25, 0, .3, { gain: .1 }); tone(493.88, .12, .45, { gain: .1 });
 }
 // browsers only allow sound after a tap, so wake the audio on the first tap
-let mvSfxOn = store.get('mvSfx', true), mvSfxUnlocked = false;
+let mvSfxOn = store.get('mvSfx', true), mvActiveSrc = null;
+const mvBuf = { join: null, leave: null }, mvBufLoading = { join: false, leave: false };
 const mvAudio = { join: new Audio('/sounds/wiko-5-1-low-battery-sound.mp3'), leave: new Audio('/sounds/discord-leave-sound.mp3') };
 mvAudio.join.preload = 'auto'; mvAudio.leave.preload = 'auto';
+function loadMvBuf(which) {
+  if (mvBuf[which] || mvBufLoading[which]) return;
+  const ctx = audio(); if (!ctx) return;
+  mvBufLoading[which] = true;
+  const url = which === 'join' ? '/sounds/wiko-5-1-low-battery-sound.mp3' : '/sounds/discord-leave-sound.mp3';
+  fetch(url).then(r => r.arrayBuffer()).then(ab => ctx.decodeAudioData(ab)).then(buf => {
+    mvBuf[which] = buf; mvBufLoading[which] = false;
+  }).catch(() => { mvBufLoading[which] = false; });
+}
 function unlockMvSfx() {
-  if (mvSfxUnlocked) return; mvSfxUnlocked = true;
-  [mvAudio.join, mvAudio.leave].forEach(a => {
-    try { const v = a.volume; a.volume = 0; const p = a.play(); if (p && p.then) p.then(() => { a.pause(); a.currentTime = 0; a.volume = v; }).catch(() => { a.volume = v; }); else { a.pause(); a.currentTime = 0; a.volume = v; } } catch {}
-  });
+  audio();
+  loadMvBuf('join'); loadMvBuf('leave');
 }
 function playMvSfx(which) {
   try {
-    Object.values(mvAudio).forEach(a => { a.pause(); a.currentTime = 0; });
+    if (mvActiveSrc) { try { mvActiveSrc.stop(); } catch {} mvActiveSrc = null; }
+    Object.values(mvAudio).forEach(a => { try { a.pause(); a.currentTime = 0; } catch {} });
     if (!mvSfxOn) return;
+    const ctx = audio();
+    if (ctx && mvBuf[which]) {
+      const src = ctx.createBufferSource();
+      src.buffer = mvBuf[which];
+      src.connect(ctx.destination);
+      src.onended = () => { if (mvActiveSrc === src) mvActiveSrc = null; };
+      mvActiveSrc = src;
+      src.start(0);
+      return;
+    }
+    loadMvBuf(which);
     const a = mvAudio[which];
-    if (a) { a.currentTime = 0; const p = a.play(); if (p && p.catch) p.catch(() => {}); }
+    if (a) { a.volume = 1.0; a.currentTime = 0; const p = a.play(); if (p && p.catch) p.catch(() => {}); }
   } catch {}
 }
 document.addEventListener('pointerdown', () => { if (sndOn) audio(); unlockMvSfx(); });
@@ -144,9 +164,9 @@ function connect() {
   ws = sock; let opened = false;
   sock.onopen = () => {
     opened = true; reconnectTries = 0; clearTimeout(slotT); clearTimeout(reconnectT);
-    send({ t: 'hello', tok });
+    send({ t: 'hello', tok, reconnecting: inChat, inMode: inGroup ? 'adda' : (inMovie ? 'movie' : (inChat ? 'chat' : '')) });
     if (authToken) send({ t: 'auth', token: authToken });
-    if (inChat) setStatus('');
+    if (inChat) syncMovieHeaderStatus();
     else if (pendingRoomCode && $('#ageChk').checked) {
       const c = pendingRoomCode; pendingRoomCode = ''; cleanRoomUrl();
       send({ t: 'join_private_room', code: c });
@@ -159,18 +179,18 @@ function connect() {
   sock.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch { return; } handle(m); };
   sock.onclose = () => {
     if (sock !== ws) return;
-    if (!opened) { if (wantMatch || wantGroup) waitForSlot(); else if (inChat && autoReconnect && reconnectTries < 4) scheduleSilentReconnect(); return; }
+    if (!opened) { if (wantMatch || wantGroup) waitForSlot(); else if (inChat && autoReconnect && reconnectTries < 6) scheduleSilentReconnect(); return; }
     if (inChat && autoReconnect) scheduleSilentReconnect();
     else if ((wantMatch || wantGroup) && autoReconnect) setTimeout(connect, 1500);
   };
 }
 function scheduleSilentReconnect() {
-  if (reconnectTries >= 4) {
+  if (reconnectTries >= 6) {
     partnerGone(inGroup ? 'Connection lost.' : 'Connection lost. Please find a new stranger.');
     return;
   }
-  const delays = [1000, 2000, 4000, 6000];
-  const d = delays[reconnectTries++] || 4000;
+  const delays = [1000, 2000, 3000, 4000, 5000, 5000];
+  const d = delays[reconnectTries++] || 5000;
   setStatus('Reconnecting…');
   clearTimeout(reconnectT);
   reconnectT = setTimeout(() => { if (inChat && autoReconnect) connect(); }, d);
@@ -209,17 +229,32 @@ function handle(m) {
       $('#privErrTxt').textContent = m.msg || 'This private room has expired or closed.';
       show('home'); sheet('privErrSheet', true);
       break;
+    case 'mv_partner_reconnecting': mvPartnerReconnecting = true; syncMovieHeaderStatus(); break;
     case 'mv_reconnected':
       mvMembers = (m && m.members) || 2;
       mvHostUid = (m && m.hostUid) || mvHostUid;
+      mvPartnerReconnecting = false;
       setMovieAloneUI(mvMembers < 2);
+      syncMovieHeaderStatus();
       toast('Movie buddy reconnected!');
       break;
-    case 'reattached': setStatus(''); break;
+    case 'reattached':
+      if (m.kind === 'adda') { if (m.nick) myNick = m.nick; if (m.count) gcount = m.count; paintOnline(); }
+      syncMovieHeaderStatus();
+      break;
+    case 'session_expired':
+      partnerGone('Connection expired while away. Tap below to start again.', false);
+      break;
+    case 'account_deleted':
+      closeAllTransientSheets();
+      if (inChat || inGroup || inMovie || wantMatch || wantGroup) leaveToHome();
+      onAuthOk(null);
+      toast('Account deleted');
+      break;
     case 'partner_reconnecting': setStatus('Stranger reconnecting…'); break;
-    case 'partner_reconnected': setStatus(''); break;
+    case 'partner_reconnected': syncMovieHeaderStatus(); break;
     case 'mv_partner_left': onMvPartnerLeft(m); break;
-    case 'alone': toast('Nobody else is in the room yet'); break;
+    case 'alone': if (m.id) removeMsg(m.id); toast('Nobody else is in the room yet'); break;
     case 'yt_ask': onYtAsk(m); break;
     case 'yt_deny': toast('Stranger wants to keep watching the current video'); break;
     case 'yt_load': case 'yt_play': case 'yt_pause': case 'yt_seek': case 'yt_state': case 'yt_hb': onYt(m); break;
@@ -270,7 +305,10 @@ function showHistory(list) {
   list.forEach(h => addMsg({ id: 'h' + h.id, kind: 'text', body: String(h.body), ts: h.ts, from: h.from, reply: null }, false));
 }
 function resetGroupView() { $$('#msgs .row').forEach(e => removeMsg(e.dataset.id)); sysChip('🌅 Daily reset at 12:00 PM (Bangladesh time). Adda is fresh!'); }
-const DENY_TXT = { movie: 'Movie Room is text only', phone: 'Phone numbers are not allowed', link: 'Links are not allowed', slow: 'Please slow down a little', long: 'That is too long', size: 'That file is too big', locked: 'Photos unlock after 30 seconds or 5 messages', limit: 'You can send 1 photo per day', group: 'Photos are not allowed in আড্ডাবাজি', cooldown: 'Wait a few seconds before the next voice note', vlocked: 'Voice unlocks 30 seconds after you join আড্ডাবাজি', profanity: 'Please keep it respectful', blank: 'Message cannot be empty', duplicate: 'Please do not repeat the same message' };
+const DENY_TXT = { movie: 'Movie Room is text only', phone: 'Phone numbers are not allowed', link: 'Links are not allowed', slow: 'Please slow down a little', long: 'That is too long', size: 'That file is too big', locked: 'Photos unlock after 30 seconds or 5 messages', limit: 'You can send 1 photo per day', group: 'Photos are not allowed in আড্ডাবাজি', cooldown: 'Wait a few seconds before the next voice note', vlocked: 'Voice unlocks 30 seconds after you join আড্ডাবাজি', profanity: 'Please keep it respectful', blank: 'Message cannot be empty', duplicate: 'Please do not repeat the same message', reconnecting: 'Stranger is reconnecting — try again in a moment', disconnected: 'Not connected to a chat' };
+function closeAllTransientSheets() {
+  $$('.sheet.on').forEach(s => { if (s.id !== 'recCodeSheet') s.classList.remove('on'); });
+}
 function handleDenied(m) {
   removeMsg(m.id);
   if (m.reason === 'profanity') return toast('Please keep it respectful. Warning ' + (m.strikes || 1) + ' of 3. At 3 you are banned for 24 hours.', 4500);
@@ -323,7 +361,7 @@ function maybeShowInlineFriend() {
 }
 function startChat(kind, meta) {
   unseen.clear(); matchAt = Date.now(); exchanged = 0; gameReset(); gameInit(); movieInviteReset();
-  sheet('friendsSheet', false); sheet('confirmSheet', false); sheet('authSheet', false);
+  closeAllTransientSheets(); stopRec(true); closeMenu();
   inChat = true; disarmSkip(); exitGroupUI();
   canFriend = !!(meta && meta.canFriend);
   partnerIsFriend = false;
@@ -332,13 +370,14 @@ function startChat(kind, meta) {
   $('#optFriend').disabled = false;
   inMovie = kind === 'movie'; lastKind = inMovie ? 'movie' : 'chat'; mvFromChat = false;
   $('#chat').classList.toggle('movie', inMovie);
-  if (inMovie) enterMovieUI(meta); else exitMovieUI();
+  if (inMovie) enterMovieUI(meta);
+  else { exitMovieUI(); $('#inp').disabled = false; $('#sendBtn').disabled = false; $('#inp').placeholder = 'Type a message'; }
   if (meta && meta.reconnected) sysChip('🔄 Reconnected to your Movie Room');
   $('#warnChip').textContent = inMovie ? '🎬 Movie Room for two. Paste a YouTube link above and press Play. Text chat only. Never share money, OTPs or passwords.' : '🔒 You are chatting with a real stranger. Chats are temporary and deleted when you leave. Never share money, OTPs or passwords.';
   $$('#msgs .row, #msgs .chip:not(:nth-child(-n+2))').forEach(e => e.remove());
   clearMsgs(); setReply(null); typingUI(false);
   $('#gone').classList.remove('on'); $('#inputWrap').style.display = '';
-  setStatus(''); $('#inp').value = ''; grow(); toggleSend();
+  syncMovieHeaderStatus(); $('#inp').value = ''; grow(); toggleSend();
   updatePhotoBadge();
   show('chat'); sndMatch(); lockSkip();
   if (navigator.vibrate) navigator.vibrate(60);
@@ -366,6 +405,8 @@ function joinGroup() {
   ensureSocket(); send({ t: 'group_join' }); show('search');
 }
 function startGroup(m) {
+  closeAllTransientSheets(); stopRec(true); closeMenu(); exitMovieUI();
+  $('#inp').disabled = false; $('#sendBtn').disabled = false; $('#inp').placeholder = 'Type a message';
   inGroup = true; wantGroup = false; inChat = true; lastKind = 'group'; myNick = m.nick; myUid = m.uid; gcount = m.count; disarmSkip();
   canFriend = false; clearTimeout(inlineFriendT);
   addaSoundsPaused = !!m.soundsPaused;
@@ -565,6 +606,7 @@ document.addEventListener('visibilitychange', () => {
   unseen.forEach(id => send({ t: 'seen', id })); unseen.clear();
 });
 function incoming(m) {
+  if (inMovie && mvMembers < 2) { mvMembers = 2; mvPartnerReconnecting = false; setMovieAloneUI(false); }
   addMsg(m, false); typingUI(false); markSeen(m.id); sndRecv(); if (!inGroup) { exchanged++; updateGameBtn(); if (exchanged >= 8) maybeShowInlineFriend(); }
   if (document.hidden && navigator.vibrate) navigator.vibrate(40);
 }
@@ -572,7 +614,10 @@ let tTimer;
 function typingUI(on, kind, nick) {
   const t = $('#typing'), box = $('#msgs'), voice = kind === 'voice';
   t.style.display = on && !voice ? 'flex' : 'none';
-  if (inChat) setStatus(on ? ((inGroup && nick ? nick + ' is ' : '') + (voice ? '🎙️ recording audio…' : 'typing…')) : '');
+  if (inChat) {
+    if (on) setStatus((inGroup && nick ? nick + ' is ' : '') + (voice ? '🎙️ recording audio…' : 'typing…'));
+    else syncMovieHeaderStatus();
+  }
   if (on) {
     if (!voice && box.scrollHeight - box.scrollTop - box.clientHeight < 160) box.scrollTop = box.scrollHeight;
     clearTimeout(tTimer); tTimer = setTimeout(() => typingUI(false), 4000);
@@ -1435,12 +1480,14 @@ $('#mvInvNo').onclick = () => {
 };
 function onToMovie(m) {
   if (!inChat || inGroup) return;
-  sheet('friendsSheet', false); sheet('confirmSheet', false); sheet('authSheet', false);
+  closeAllTransientSheets(); stopRec(true); closeMenu();
   gameReset(); movieInviteReset();
   inMovie = true; mvFromChat = true; lastKind = 'movie';
   $('#chat').classList.add('movie');
+  $('#warnChip').textContent = '🎬 Movie Room for two. Paste a YouTube link above and press Play. Text chat only. Never share money, OTPs or passwords.';
   updatePhotoBadge(); toggleSend();
   enterMovieUI(m);
+  setMovieAloneUI(mvMembers < 2);
   sysChip('🎬 Switched to Watch Together! Paste a YouTube link above.');
 }
 
@@ -1460,9 +1507,14 @@ function ytId(raw) {
 }
 let ytIgnorePlay = false, player = null, ytReady = false, ytP = null, curVid = null, ytRemote = 0, baseT = 0, baseAt = 0, ytPoll = null, ytHb = null;
 let mvHostUid = 0, mvMembers = 2, mvAutoplayT = null, mvExpT = 0, mvExpAt = 0, mvExpPlaying = false, mvGoneT = null, mvWaitIv = null, mvWaitShow = false;
-let mvHostOnly = false, mvQueue = [], mvMood = 'cinema';
+let mvHostOnly = false, mvQueue = [], mvMood = 'cinema', mvPartnerReconnecting = false;
 let mvPrivate = false, mvPrivCode = '', wantPrivSheet = false;
 let pendingRoomCode = new URLSearchParams(location.search).get('room') || '';
+function syncMovieHeaderStatus() {
+  if (inMovie && mvMembers < 2) setStatus(mvPrivate ? 'Private · Waiting…' : 'Public · Waiting…');
+  else if (inMovie && mvPartnerReconnecting) setStatus('Buddy reconnecting…');
+  else setStatus('');
+}
 function cleanRoomUrl() { try { const u = new URL(location.href); if (u.searchParams.has('room')) { u.searchParams.delete('room'); history.replaceState(null, '', u.pathname + u.search + u.hash); } } catch {} }
 function openPrivSheet() {
   if (!mvPrivCode) return;
@@ -1475,9 +1527,7 @@ function updatePrivUI(isPriv, code) {
   const b = $('#mvPrivBtn'); if (b) { b.hidden = !inMovie; b.classList.toggle('priv-on', mvPrivate); }
   if (mvPrivate && mvPrivCode) $('#privLinkVal').textContent = location.origin + '/?room=' + encodeURIComponent(mvPrivCode);
   else sheet('privRoomSheet', false);
-  if (inMovie && mvMembers < 2) {
-    setStatus(mvPrivate ? 'Private · Waiting…' : 'Public · Waiting…');
-  }
+  if (inMovie) syncMovieHeaderStatus();
 }
 function loadYT() {
   if (window.YT && window.YT.Player) return Promise.resolve();
@@ -1486,11 +1536,13 @@ function loadYT() {
 }
 function showMv(text) { const m = $('#mvMsg'); m.textContent = text; m.hidden = false; }
 function enterMovieUI(meta) {
+  destroyPlayer();
+  mvPartnerReconnecting = false;
   $('#movieBox').hidden = false; $('#ytInput').value = ''; curVid = null; $('#mvHint').hidden = true; $('#mvGone').hidden = true;
   mvHostUid = (meta && meta.hostUid) || 0;
   mvMembers = (meta && meta.members) || 2;
   updatePrivUI(!!(meta && meta.isPrivate), (meta && meta.privateCode) || '');
-  if (mvMembers < 2) setMovieAloneUI(true);
+  setMovieAloneUI(mvMembers < 2);
   showMv('Paste a YouTube link above and press Play. You both watch together.');
   clearInterval(ytPoll); ytPoll = setInterval(seekWatch, 500);
   clearInterval(ytHb); ytHb = setInterval(() => {
@@ -1507,7 +1559,7 @@ function setMovieAloneUI(alone) {
   $('#inp').disabled = !!alone;
   $('#sendBtn').disabled = !!alone;
   $('#inp').placeholder = alone ? 'Waiting for buddy…' : 'Type a message';
-  setStatus(alone ? (mvPrivate ? 'Private · Waiting…' : 'Public · Waiting…') : '');
+  syncMovieHeaderStatus();
 }
 function stopMvWait() { clearTimeout(mvGoneT); mvGoneT = null; }
 function exitMovieUI(pauseOnly) {
@@ -1680,12 +1732,12 @@ $('#ytAskNo').onclick = () => { sheet('ytAskSheet', false); send({ t: 'yt_deny' 
 function onMvPartnerLeft(m) {
   if (!inMovie) return;
   if (player && ytReady && curVid) {
-    ytRemote = Date.now() + 900;
+    ytRemote = Date.now() + 2000;
     try { player.pauseVideo(); } catch {}
     mvExpPlaying = false;
   }
   playMvSfx('leave');
-  mvMembers = 1; mvHostUid = (m && m.hostUid) || myUid;
+  mvMembers = 1; mvHostUid = (m && m.hostUid) || myUid; mvPartnerReconnecting = false;
   stopMvWait();
   setMovieAloneUI(true);
   $('#mvGone').hidden = false;
@@ -1694,31 +1746,21 @@ function onMvPartnerLeft(m) {
 }
 function onMvJoined(m) {
   if (!inMovie) return;
+  sheet('privRoomSheet', false);
   if (player && ytReady && curVid) {
-    ytRemote = Date.now() + 900;
+    ytRemote = Date.now() + 2000;
     try { player.pauseVideo(); } catch {}
     mvExpPlaying = false;
   }
   playMvSfx('join');
   mvMembers = (m && m.members) || 2;
   mvHostUid = (m && m.hostUid) || mvHostUid;
+  mvPartnerReconnecting = false;
   stopMvWait();
   setMovieAloneUI(false);
   if (m && typeof m.isPrivate === 'boolean') updatePrivUI(m.isPrivate, m.privateCode || '');
   $('#mvGone').hidden = true;
   sysChip('— New stranger joined —');
-  if (mvHostUid === myUid && curVid && player && ytReady) {
-    try {
-      if (player.getPlayerState() === 1) {
-        send({ t: 'yt_hb', ts: nowT() });
-        setTimeout(() => {
-          if (inMovie && mvHostUid === myUid && curVid && player && ytReady) {
-            try { if (player.getPlayerState() === 1) send({ t: 'yt_hb', ts: nowT() }); } catch {}
-          }
-        }, 2000);
-      }
-    } catch {}
-  }
 }
 $('#mvReportBtn').onclick = () => { reportTarget = 'last'; sheet('reportSheet', true); };
 
@@ -2113,10 +2155,17 @@ $('#mvPrivBtn').onclick = () => {
 $('#privCopyBtn').onclick = () => {
   const u = $('#privLinkVal').textContent;
   if (!u) return;
-  if (navigator.clipboard) navigator.clipboard.writeText(u).then(() => {
-    $('#privCopyBtn').textContent = 'Copied ✓';
-    setTimeout(() => { $('#privCopyBtn').textContent = 'Copy Link'; }, 1800);
-  }).catch(() => toast('Copy failed'));
+  const done = () => { $('#privCopyBtn').textContent = 'Copied ✓'; setTimeout(() => { $('#privCopyBtn').textContent = 'Copy Link'; }, 1800); };
+  const fb = () => {
+    try {
+      const ta = document.createElement('textarea'); ta.value = u; ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;opacity:0'; document.body.appendChild(ta); ta.select();
+      const ok = document.execCommand('copy'); document.body.removeChild(ta);
+      if (ok) done(); else toast('Copy failed');
+    } catch { toast('Copy failed'); }
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(u).then(done).catch(fb);
+  else fb();
 };
 $('#privUnlockBtn').onclick = () => { send({ t: 'mv_private_set', on: false }); sheet('privRoomSheet', false); toast(mvMembers < 2 ? 'Room is now public — waiting for someone to join…' : 'Room is now public'); };
 $('#ageModalYes').onclick = () => {
