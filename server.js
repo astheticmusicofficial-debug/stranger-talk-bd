@@ -263,6 +263,18 @@ function logEvent(kind, reason, id) { banLog.push({ at: Date.now(), kind, reason
 const onlineUsers = new Map();    // userId -> Set<ws> (lightweight live presence in RAM)
 const authHits = new Map();       // ip -> { n, t0 } rate limit for signup/login
 const pendingInvites = new Map(); // "fromId:toId" -> { kind, expiresAt }
+const unfriendCooldowns = new Map(); // "minId:maxId" -> untilTs
+const pairKeyId = (a, b) => Math.min(a, b) + ':' + Math.max(a, b);
+function notifyActivePairFriendState(u1Id, u2Id, isFriend) {
+  const s1 = onlineUsers.get(u1Id);
+  if (!s1) return;
+  for (const c of s1) {
+    if (c.readyState === 1 && c.partner && c.partner.user && c.partner.user.id === u2Id) {
+      send(c, { t: 'friend_chat_state', isFriend: !!isFriend });
+      send(c.partner, { t: 'friend_chat_state', isFriend: !!isFriend });
+    }
+  }
+}
 const mvGrace = new Map();        // tok -> { room, timer } (25s reconnect grace for mobile app-switch)
 const sessionGrace = new Map();   // tok -> { kind:'chat'|'adda', ... , timer } (25s grace on unexpected drop)
 
@@ -506,6 +518,34 @@ function handleAuth(req, res, origin, url) {
     readBody(async j => {
       await db.logoutToken(String(j.token || req.headers['x-auth'] || '')).catch(() => {});
       jsonRes(200, { ok: true });
+    });
+    return true;
+  }
+  if (url === '/api/auth/delete') {
+    readBody(async j => {
+      const authHdr = String(req.headers.authorization || '');
+      const tok = String(req.headers['x-auth'] || (authHdr.startsWith('Bearer ') ? authHdr.slice(7) : '') || j.token || '');
+      try {
+        const user = await db.getUserByToken(tok);
+        if (!user) return jsonRes(401, { ok: false, error: 'Not logged in' });
+        const r = await db.deleteAccount(user.id, String(j.password || ''));
+        if (!r.ok) return jsonRes(403, { ok: false, error: r.error || 'Incorrect password' });
+        for (const k of pendingInvites.keys()) {
+          if (k.startsWith(user.id + ':') || k.endsWith(':' + user.id)) pendingInvites.delete(k);
+        }
+        const live = onlineUsers.get(user.id);
+        if (live) {
+          for (const c of Array.from(live)) {
+            c.explicitLeave = true; leaveAll(c, false); c.explicitLeave = false;
+            setSocketUser(c, null);
+            send(c, { t: 'auth_ok', user: null });
+          }
+        }
+        for (const fid of (r.friendIds || [])) {
+          if (onlineUsers.has(fid)) { pushFriendsList(fid); notifyFriendsStatus(fid); }
+        }
+        jsonRes(200, { ok: true });
+      } catch { jsonRes(500, { ok: false, error: 'Could not delete account' }); }
     });
     return true;
   }
@@ -773,6 +813,7 @@ function leaveMovieRoom(c, notify = true) {
   const now = Date.now();
   if (r.state.videoId) {
     r.state.time = currentRoomTime(r);
+    r.state.playing = false;
     r.state.updatedAt = now;
   }
   if (rem) {
@@ -846,9 +887,14 @@ function joinMovieRoom(r, c) {
   c.last = null; existing.last = null;
   rollDay(); S.chats++; S.dayChats++; S.movieToday++; S.movieBoot++;
   const hostUid = roomHostUid(r);
-  const st = r.state.videoId ? { videoId: r.state.videoId, time: currentRoomTime(r), playing: r.state.playing } : null;
+  if (r.state.videoId) {
+    r.state.time = currentRoomTime(r);
+    r.state.playing = false;
+    r.state.updatedAt = Date.now();
+  }
+  const st = r.state.videoId ? { videoId: r.state.videoId, time: r.state.time, playing: false } : null;
   send(c, { t: 'matched', kind: 'movie', hostUid, members: 2, hostOnly: !!r.hostOnly, queue: r.queue || [], state: st, canFriend: true, isPrivate: !!r.isPrivate, privateCode: r.privateCode || null });
-  send(existing, { t: 'mv_joined', hostUid, members: 2, canFriend: true, isPrivate: !!r.isPrivate, privateCode: r.privateCode || null });
+  send(existing, { t: 'mv_joined', hostUid, members: 2, canFriend: true, isPrivate: !!r.isPrivate, privateCode: r.privateCode || null, paused: true, time: r.state.videoId ? r.state.time : 0 });
   if (c.user) notifyFriendsStatus(c.user.id);
 }
 function convertPairToMovieRoom(a, b) {
@@ -866,6 +912,14 @@ function pair(a, b) {
   a.partner = b; b.partner = a; a.pair = info; b.pair = info;
   a.last = null; b.last = null; rollDay(); S.chats++; S.dayChats++;
   send(a, { t: 'matched', kind: 'chat', canFriend: true }); send(b, { t: 'matched', kind: 'chat', canFriend: true });
+  if (a.user && b.user) {
+    db.areFriends(a.user.id, b.user.id).then(ok => {
+      if (ok && a.partner === b && b.partner === a) {
+        send(a, { t: 'friend_chat_state', isFriend: true });
+        send(b, { t: 'friend_chat_state', isFriend: true });
+      }
+    }).catch(() => {});
+  }
   if (a.user) notifyFriendsStatus(a.user.id);
   if (b.user) notifyFriendsStatus(b.user.id);
 }
@@ -1760,29 +1814,34 @@ wss.on('connection', (ws, req) => {
           if (targetWs && targetWs.user) targetUserId = targetWs.user.id;
 
           if (targetUserId) {
-            if (targetUserId === ws.user.id) return;
+            if (targetUserId === ws.user.id) return send(ws, { t: 'friend_err', msg: 'You cannot add yourself' });
+            const cdUntil = unfriendCooldowns.get(pairKeyId(ws.user.id, targetUserId)) || 0;
+            if (cdUntil > now) return send(ws, { t: 'friend_err', msg: 'Please wait a moment before sending again' });
             db.sendFriendRequest(ws.user.id, targetUserId).then(res => {
-              if (res === 'blocked') return send(ws, { t: 'friend_err', msg: 'Cannot send friend request' });
-              if (res === 'already') return send(ws, { t: 'friend_ok', status: 'already' });
+              if (res === 'self' || res === 'invalid') return send(ws, { t: 'friend_err', msg: 'You cannot add yourself' });
+              if (res === 'blocked') return send(ws, { t: 'friend_err', msg: 'Request could not be sent' });
+              if (res === 'already_friends') return send(ws, { t: 'friend_err', msg: 'Already friends' });
+              if (res === 'already_pending') return send(ws, { t: 'friend_err', msg: 'Request already pending' });
               if (res === 'accepted') {
                 send(ws, { t: 'friend_ok', status: 'accepted' });
                 pushFriendsList(ws.user.id);
                 pushFriendsList(targetUserId);
                 sendToUser(targetUserId, { t: 'friend_accepted', fromName: ws.user.uname });
+                notifyActivePairFriendState(ws.user.id, targetUserId, true);
                 return;
               }
               send(ws, { t: 'friend_ok', status: 'sent' });
               pushFriendsList(ws.user.id);
               pushFriendsList(targetUserId);
               sendToUser(targetUserId, { t: 'friend_req_in', fromUserId: ws.user.id, fromName: ws.user.uname, isGuest: false });
-            }).catch(() => {});
+            }).catch(() => send(ws, { t: 'friend_err', msg: 'Request could not be sent' }));
           } else if (targetWs && !targetWs.bot) {
             // Target is currently a Guest (Scenario A): hold pending on their socket
             targetWs.guestPendingFrom.set(ws.user.id, { userId: ws.user.id, uname: ws.user.uname, at: now });
             send(targetWs, { t: 'friend_req_in', fromUserId: ws.user.id, fromName: ws.user.uname, isGuest: true });
             send(ws, { t: 'friend_ok', status: 'sent_guest' });
           } else {
-            send(ws, { t: 'friend_err', msg: 'Stranger is no longer available' });
+            send(ws, { t: 'friend_err', msg: ws.last ? 'Partner is not logged in' : 'Request could not be sent' });
           }
           break;
         }
@@ -1794,12 +1853,14 @@ wss.on('connection', (ws, req) => {
             pushFriendsList(ws.user.id);
             pushFriendsList(fromId);
             sendToUser(fromId, { t: 'friend_accepted', fromName: ws.user.uname });
+            notifyActivePairFriendState(ws.user.id, fromId, true);
           }).catch(() => {});
           break;
         }
         case 'friend_decline': {
           if (!ws.user || !m.fromUserId) return;
           const fromId = +m.fromUserId;
+          unfriendCooldowns.set(pairKeyId(ws.user.id, fromId), now + 30000);
           db.declineOrRemoveFriend(ws.user.id, fromId, false).then(() => {
             pushFriendsList(ws.user.id);
             pushFriendsList(fromId);
@@ -1809,9 +1870,13 @@ wss.on('connection', (ws, req) => {
         case 'friend_remove': {
           if (!ws.user || !m.userId) return;
           const otherId = +m.userId;
+          if (!m.block) unfriendCooldowns.set(pairKeyId(ws.user.id, otherId), now + 30000);
+          pendingInvites.delete(ws.user.id + ':' + otherId);
+          pendingInvites.delete(otherId + ':' + ws.user.id);
           db.declineOrRemoveFriend(ws.user.id, otherId, !!m.block).then(() => {
             pushFriendsList(ws.user.id);
             pushFriendsList(otherId);
+            notifyActivePairFriendState(ws.user.id, otherId, false);
           }).catch(() => {});
           break;
         }

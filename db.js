@@ -79,6 +79,7 @@ async function init() {
       PRIMARY KEY (a_id, b_id)
     );
   `);
+  await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS stb_users_lower_idx ON stb_users (LOWER(uname))').catch(() => {});
   console.log('DB: PostgreSQL connected & ready');
 }
 
@@ -184,20 +185,32 @@ async function logoutToken(token) {
   await pool.query('DELETE FROM stb_sessions WHERE token = $1', [token]);
 }
 
+async function areFriends(u1, u2) {
+  if (!u1 || !u2 || u1 === u2) return false;
+  const a = Math.min(u1, u2), b = Math.max(u1, u2);
+  if (!hasDb) {
+    const cur = mem.friends.get(pairKey(a, b));
+    return !!(cur && cur.status === 'accepted');
+  }
+  const r = await pool.query('SELECT status FROM stb_friends WHERE a_id = $1 AND b_id = $2', [a, b]);
+  return !!(r.rows.length && r.rows[0].status === 'accepted');
+}
+
 async function sendFriendRequest(fromId, toId) {
-  if (!fromId || !toId || fromId === toId) return 'invalid';
+  if (!fromId || !toId || fromId === toId) return 'self';
   const a = Math.min(fromId, toId), b = Math.max(fromId, toId), now = Date.now();
   if (!hasDb) {
     const k = pairKey(a, b);
     const cur = mem.friends.get(k);
     if (cur) {
       if (cur.status === 'blocked') return 'blocked';
-      if (cur.status === 'accepted') return 'already';
+      if (cur.status === 'accepted') return 'already_friends';
       if (cur.status === 'pending') {
-        if (cur.requester_id === fromId) return 'already';
+        if (cur.requester_id === fromId) return 'already_pending';
         cur.status = 'accepted';
         return 'accepted';
       }
+      mem.friends.delete(k);
     }
     mem.friends.set(k, { a_id: a, b_id: b, requester_id: fromId, status: 'pending', created_at: now });
     return 'sent';
@@ -206,12 +219,13 @@ async function sendFriendRequest(fromId, toId) {
   if (r.rows.length) {
     const cur = r.rows[0];
     if (cur.status === 'blocked') return 'blocked';
-    if (cur.status === 'accepted') return 'already';
+    if (cur.status === 'accepted') return 'already_friends';
     if (cur.status === 'pending') {
-      if (cur.requester_id === fromId) return 'already';
+      if (cur.requester_id === fromId) return 'already_pending';
       await pool.query("UPDATE stb_friends SET status = 'accepted' WHERE a_id = $1 AND b_id = $2", [a, b]);
       return 'accepted';
     }
+    await pool.query('DELETE FROM stb_friends WHERE (a_id = $1 AND b_id = $2) OR (a_id = $2 AND b_id = $1)', [a, b]);
   }
   await pool.query(
     'INSERT INTO stb_friends (a_id, b_id, requester_id, status, created_at) VALUES ($1, $2, $3, $4, $5)',
@@ -250,7 +264,7 @@ async function declineOrRemoveFriend(userId, otherId, block = false) {
       [a, b, userId, Date.now()]
     );
   } else {
-    await pool.query('DELETE FROM stb_friends WHERE a_id = $1 AND b_id = $2', [a, b]);
+    await pool.query('DELETE FROM stb_friends WHERE (a_id = $1 AND b_id = $2) OR (a_id = $2 AND b_id = $1)', [a, b]);
   }
 }
 
@@ -315,8 +329,48 @@ async function adminResetAccount(uname, customTempPass) {
   return { user: { id: u.id, uname: u.uname }, tempPassword, recoveryCode };
 }
 
+async function deleteAccount(userId, password) {
+  if (!userId || !password) return { ok: false, error: 'Incorrect password' };
+  if (!hasDb) {
+    const u = mem.users.get(userId);
+    if (!u || !verifySecret(password, u.pass_hash)) return { ok: false, error: 'Incorrect password' };
+    const friendIds = [];
+    for (const [k, f] of mem.friends) {
+      if (f.a_id === userId || f.b_id === userId) {
+        friendIds.push(f.a_id === userId ? f.b_id : f.a_id);
+        mem.friends.delete(k);
+      }
+    }
+    for (const [t, s] of mem.sessions) if (s.user_id === userId) mem.sessions.delete(t);
+    mem.byName.delete(u.uname_lower);
+    mem.users.delete(userId);
+    return { ok: true, friendIds };
+  }
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const ur = await client.query('SELECT id, pass_hash FROM stb_users WHERE id = $1', [userId]);
+    if (!ur.rows.length || !verifySecret(password, ur.rows[0].pass_hash)) {
+      await client.query('ROLLBACK');
+      return { ok: false, error: 'Incorrect password' };
+    }
+    const fr = await client.query('SELECT a_id, b_id FROM stb_friends WHERE a_id = $1 OR b_id = $1', [userId]);
+    const friendIds = fr.rows.map(r => (r.a_id === userId ? r.b_id : r.a_id));
+    await client.query('DELETE FROM stb_friends WHERE a_id = $1 OR b_id = $1', [userId]);
+    await client.query('DELETE FROM stb_sessions WHERE user_id = $1', [userId]);
+    await client.query('DELETE FROM stb_users WHERE id = $1', [userId]);
+    await client.query('COMMIT');
+    return { ok: true, friendIds };
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
 module.exports = {
-  init, createUser, loginUser, resetPassword, adminResetAccount, getUserByToken, logoutToken,
-  sendFriendRequest, acceptFriendRequest, declineOrRemoveFriend, listFriends,
+  init, createUser, loginUser, resetPassword, adminResetAccount, deleteAccount, getUserByToken, logoutToken,
+  sendFriendRequest, acceptFriendRequest, declineOrRemoveFriend, listFriends, areFriends,
   isPersistent: () => hasDb
 };
