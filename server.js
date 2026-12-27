@@ -277,6 +277,26 @@ function notifyActivePairFriendState(u1Id, u2Id, isFriend) {
 }
 const mvGrace = new Map();        // tok -> { room, timer } (25s reconnect grace for mobile app-switch)
 const sessionGrace = new Map();   // tok -> { kind:'chat'|'adda', ... , timer } (25s grace on unexpected drop)
+function clearGrace(tok) {
+  if (!tok) return;
+  if (mvGrace.has(tok)) {
+    const g = mvGrace.get(tok);
+    clearTimeout(g.timer);
+    if (g.room && g.room.graceTok === tok) g.room.graceTok = null;
+    mvGrace.delete(tok);
+  }
+  if (sessionGrace.has(tok)) {
+    clearTimeout(sessionGrace.get(tok).timer);
+    sessionGrace.delete(tok);
+  }
+}
+function getMoviePartner(ws) {
+  const r = ws && ws.movieRoom; if (!r) return null;
+  const other = r.members.find(x => x && x !== ws && x.readyState === 1 && x.movieRoom === r) || null;
+  if (other) { ws.partner = other; other.partner = ws; }
+  else ws.partner = null;
+  return other;
+}
 
 /* ====================== YouTube Data API v3 (Playlists + 24h Search Cache) ====================== */
 const YT_PLAYLISTS = {
@@ -539,6 +559,7 @@ function handleAuth(req, res, origin, url) {
             c.explicitLeave = true; leaveAll(c, false); c.explicitLeave = false;
             setSocketUser(c, null);
             send(c, { t: 'auth_ok', user: null });
+            send(c, { t: 'account_deleted' });
           }
         }
         for (const fid of (r.friendIds || [])) {
@@ -875,16 +896,25 @@ function createMovieRoom(a, b, fromChat = false) {
     send(a, { t: 'matched', kind: 'movie', hostUid, members: 2, hostOnly: false, queue: [], state: null, canFriend: true });
     send(b, { t: 'matched', kind: 'movie', hostUid, members: 2, hostOnly: false, queue: [], state: null, canFriend: true });
   }
+  if (a.user && b.user) {
+    db.areFriends(a.user.id, b.user.id).then(ok => {
+      if (ok && a.movieRoom === r && b.movieRoom === r) {
+        send(a, { t: 'friend_chat_state', isFriend: true });
+        send(b, { t: 'friend_chat_state', isFriend: true });
+      }
+    }).catch(() => {});
+  }
   if (a.user) notifyFriendsStatus(a.user.id);
   if (b.user) notifyFriendsStatus(b.user.id);
 }
 function joinMovieRoom(r, c) {
-  const existing = r.members[0];
+  r.members = r.members.filter(x => x && x !== c && x.readyState === 1);
+  const existing = r.members[0] || null;
   r.members.push(c);
   if (r.isPrivate && r.members.length >= 2 && r.privateTimer) { clearTimeout(r.privateTimer); r.privateTimer = null; r.privateExp = 0; }
-  c.movieRoom = r; c.partner = existing; existing.partner = c;
-  c.pair = null; existing.pair = null;
-  c.last = null; existing.last = null;
+  c.movieRoom = r; c.partner = existing; if (existing) existing.partner = c;
+  c.pair = null; if (existing) existing.pair = null;
+  c.last = null; if (existing) existing.last = null;
   rollDay(); S.chats++; S.dayChats++; S.movieToday++; S.movieBoot++;
   const hostUid = roomHostUid(r);
   if (r.state.videoId) {
@@ -893,8 +923,18 @@ function joinMovieRoom(r, c) {
     r.state.updatedAt = Date.now();
   }
   const st = r.state.videoId ? { videoId: r.state.videoId, time: r.state.time, playing: false } : null;
-  send(c, { t: 'matched', kind: 'movie', hostUid, members: 2, hostOnly: !!r.hostOnly, queue: r.queue || [], state: st, canFriend: true, isPrivate: !!r.isPrivate, privateCode: r.privateCode || null });
-  send(existing, { t: 'mv_joined', hostUid, members: 2, canFriend: true, isPrivate: !!r.isPrivate, privateCode: r.privateCode || null, paused: true, time: r.state.videoId ? r.state.time : 0 });
+  send(c, { t: 'matched', kind: 'movie', hostUid, members: r.members.length, hostOnly: !!r.hostOnly, queue: r.queue || [], state: st, canFriend: !!existing, isPrivate: !!r.isPrivate, privateCode: r.privateCode || null });
+  if (existing) {
+    send(existing, { t: 'mv_joined', hostUid, members: r.members.length, canFriend: true, isPrivate: !!r.isPrivate, privateCode: r.privateCode || null, paused: true, time: r.state.videoId ? r.state.time : 0 });
+    if (c.user && existing.user) {
+      db.areFriends(c.user.id, existing.user.id).then(ok => {
+        if (ok && c.movieRoom === r && existing.movieRoom === r) {
+          send(c, { t: 'friend_chat_state', isFriend: true });
+          send(existing, { t: 'friend_chat_state', isFriend: true });
+        }
+      }).catch(() => {});
+    }
+  }
   if (c.user) notifyFriendsStatus(c.user.id);
 }
 function convertPairToMovieRoom(a, b) {
@@ -1170,7 +1210,7 @@ function leaveGroup(c, intentional = false) {
     toRoom(r, { t: 'gcount', n: r.members.size });
   }
 }
-function leaveAll(c, intentional = false) { removeFromQueues(c); unpair(c); leaveGroup(c, intentional); }
+function leaveAll(c, intentional = false) { clearGrace(c.tok); removeFromQueues(c); unpair(c); leaveGroup(c, intentional); }
 
 // every day at 12:00 PM Bangladesh time (06:00 UTC) all Adda history is wiped
 function resetAdda() {
@@ -1264,10 +1304,11 @@ wss.on('connection', (ws, req) => {
 
     try {
       switch (m.t) {
-        case 'hello':
+        case 'hello': {
           if (typeof m.tok === 'string' && /^[\w-]{8,64}$/.test(m.tok)) ws.tok = m.tok;
           send(ws, { t: 'hello', uid: ws.id });
           if (isBanned(ws)) { send(ws, { t: 'banned', until: banUntil(ws) }); break; }
+          let reattached = false;
           if (mvGrace.has(ws.tok)) {
             const g = mvGrace.get(ws.tok);
             clearTimeout(g.timer); mvGrace.delete(ws.tok);
@@ -1275,37 +1316,96 @@ wss.on('connection', (ws, req) => {
             if (r && movieRooms.has(r.id) && r.graceTok === ws.tok) {
               r.graceTok = null;
               const other = r.members.find(x => x && x.readyState === 1);
+              const otherWasAlone = !!other && r.members.length === 1 && !other.partner;
               r.members = other ? [other, ws] : [ws];
               if (r.isPrivate && r.members.length >= 2 && r.privateTimer) { clearTimeout(r.privateTimer); r.privateTimer = null; r.privateExp = 0; }
               ws.movieRoom = r; ws.partner = other || null;
               if (other) other.partner = ws;
+              if (otherWasAlone && r.state.videoId) { r.state.time = currentRoomTime(r); r.state.playing = false; r.state.updatedAt = Date.now(); }
               const hostUid = roomHostUid(r);
               const st = r.state.videoId ? { videoId: r.state.videoId, time: currentRoomTime(r), playing: r.state.playing } : null;
               send(ws, { t: 'matched', kind: 'movie', hostUid, members: r.members.length, hostOnly: !!r.hostOnly, queue: r.queue || [], state: st, canFriend: r.members.length === 2, reconnected: true, isPrivate: !!r.isPrivate, privateCode: r.privateCode || null, expiresAt: r.privateExp || 0 });
-              if (other) send(other, { t: 'mv_reconnected', hostUid, members: r.members.length });
+              if (other) {
+                if (otherWasAlone) send(other, { t: 'mv_joined', hostUid, members: r.members.length, canFriend: true, isPrivate: !!r.isPrivate, privateCode: r.privateCode || null, paused: true, time: r.state.videoId ? r.state.time : 0 });
+                else send(other, { t: 'mv_reconnected', hostUid, members: r.members.length });
+              }
               if (ws.user) notifyFriendsStatus(ws.user.id);
+              reattached = true;
             }
           }
-          if (sessionGrace.has(ws.tok)) {
+          if (!reattached && sessionGrace.has(ws.tok)) {
             const g = sessionGrace.get(ws.tok);
             clearTimeout(g.timer); sessionGrace.delete(ws.tok);
             if (g.kind === 'chat' && g.partner && g.partner.readyState === 1 && !g.partner.partner) {
               ws.partner = g.partner; g.partner.partner = ws;
               ws.pair = g.pair; g.partner.pair = g.pair;
+              if (g.pair && g.oldWs) {
+                if (g.pair.game && g.pair.game.starter === g.oldWs) g.pair.game.starter = ws;
+                if (g.pair.game && g.pair.game.asker === g.oldWs) g.pair.game.asker = ws;
+                if (g.pair.movie && g.pair.movie.asker === g.oldWs) g.pair.movie.asker = ws;
+              }
               send(ws, { t: 'reattached', kind: 'chat' });
               send(g.partner, { t: 'partner_reconnected' });
               if (ws.user) notifyFriendsStatus(ws.user.id);
+              reattached = true;
             } else if (g.kind === 'adda' && rooms.has(g.room.id)) {
               const r = g.room;
-              ws.room = r; ws.nick = g.nick; ws.joinedAt = g.joinedAt;
+              let nick = g.nick;
+              const taken = new Set(); for (const x of r.members) taken.add(x.nick);
+              if (taken.has(nick)) {
+                const free = ADDA_NAMES.filter(n => !taken.has(n));
+                nick = free.length ? free[Math.floor(Math.random() * free.length)] : nick;
+              }
+              ws.room = r; ws.nick = nick; ws.joinedAt = g.joinedAt;
               r.members.add(ws);
-              send(ws, { t: 'reattached', kind: 'adda', nick: g.nick, count: r.members.size });
+              send(ws, { t: 'reattached', kind: 'adda', nick, count: r.members.size });
               toRoom(r, { t: 'gcount', n: r.members.size });
               scheduleOnline();
               if (ws.user) notifyFriendsStatus(ws.user.id);
+              reattached = true;
             }
           }
+          if (!reattached && m.reconnecting) {
+            for (const oldWs of wss.clients) {
+              if (oldWs !== ws && oldWs.tok === ws.tok && oldWs.readyState === 1 && (oldWs.movieRoom || (oldWs.partner && !oldWs.bot) || oldWs.room)) {
+                if (oldWs.movieRoom) {
+                  const r = oldWs.movieRoom;
+                  const idx = r.members.indexOf(oldWs);
+                  if (idx !== -1) r.members[idx] = ws; else r.members.push(ws);
+                  ws.movieRoom = r;
+                  const other = r.members.find(x => x && x !== ws && x.readyState === 1) || null;
+                  ws.partner = other; if (other) other.partner = ws;
+                  oldWs.explicitLeave = true; oldWs.movieRoom = null; oldWs.partner = null; oldWs.terminate();
+                  const hostUid = roomHostUid(r);
+                  const st = r.state.videoId ? { videoId: r.state.videoId, time: currentRoomTime(r), playing: r.state.playing } : null;
+                  send(ws, { t: 'matched', kind: 'movie', hostUid, members: r.members.length, hostOnly: !!r.hostOnly, queue: r.queue || [], state: st, canFriend: r.members.length === 2, reconnected: true, isPrivate: !!r.isPrivate, privateCode: r.privateCode || null, expiresAt: r.privateExp || 0 });
+                  reattached = true;
+                } else if (oldWs.partner && !oldWs.bot) {
+                  const p = oldWs.partner, pr = oldWs.pair;
+                  ws.partner = p; p.partner = ws; ws.pair = pr; p.pair = pr;
+                  if (pr) {
+                    if (pr.game && pr.game.starter === oldWs) pr.game.starter = ws;
+                    if (pr.game && pr.game.asker === oldWs) pr.game.asker = ws;
+                    if (pr.movie && pr.movie.asker === oldWs) pr.movie.asker = ws;
+                  }
+                  oldWs.explicitLeave = true; oldWs.partner = null; oldWs.pair = null; oldWs.terminate();
+                  send(ws, { t: 'reattached', kind: 'chat' });
+                  reattached = true;
+                } else if (oldWs.room) {
+                  const r = oldWs.room;
+                  ws.room = r; ws.nick = oldWs.nick; ws.joinedAt = oldWs.joinedAt;
+                  r.members.delete(oldWs); r.members.add(ws);
+                  oldWs.explicitLeave = true; oldWs.room = null; oldWs.terminate();
+                  send(ws, { t: 'reattached', kind: 'adda', nick: ws.nick, count: r.members.size });
+                  reattached = true;
+                }
+                break;
+              }
+            }
+          }
+          if (m.reconnecting && !reattached) send(ws, { t: 'session_expired' });
           break;
+        }
         case 'create_private_room': {
           if (isBanned(ws)) return send(ws, { t: 'banned', until: banUntil(ws) });
           if (now - (ws.lastPrivCreate || 0) < 10000) {
@@ -1419,22 +1519,33 @@ wss.on('connection', (ws, req) => {
           break;
         case 'typing': {
           const o = { t: 'typing', on: !!m.on, kind: m.kind === 'voice' ? 'voice' : 'text', nick: ws.nick };
-          if (ws.room) toRoom(ws.room, o, ws); else if (ws.partner) send(ws.partner, o);
+          const p = ws.movieRoom ? getMoviePartner(ws) : ws.partner;
+          if (ws.room) toRoom(ws.room, o, ws); else if (p) send(p, o);
           break;
         }
         case 'seen': {
           if (typeof m.id !== 'string') return;
           const o = { t: 'seen', id: m.id.slice(0, 40) };
-          if (ws.room) toRoom(ws.room, o, ws); else if (ws.partner) send(ws.partner, o);
+          const p = ws.movieRoom ? getMoviePartner(ws) : ws.partner;
+          if (ws.room) toRoom(ws.room, o, ws); else if (p) send(p, o);
           break;
         }
         case 'msg': {
-          if (!ws.room && !ws.partner && !ws.movieRoom && !ws.bot) return;
-          const kind = m.kind, id = m.id, inRoom = !!ws.room, inMovie = !!ws.movieRoom;
+          const id = typeof m.id === 'string' && m.id.length <= 40 ? m.id : null;
+          if (!ws.room && !ws.partner && !ws.movieRoom && !ws.bot) {
+            if (id) {
+              let waitingPartner = false;
+              for (const g of sessionGrace.values()) if (g.kind === 'chat' && g.partner === ws) { waitingPartner = true; break; }
+              send(ws, { t: 'denied', id, reason: waitingPartner ? 'reconnecting' : 'disconnected' });
+            }
+            return;
+          }
+          const kind = m.kind, inRoom = !!ws.room, inMovie = !!ws.movieRoom;
           let body = m.body;
-          if (typeof body !== 'string' || typeof id !== 'string' || id.length > 40) return;
+          if (typeof body !== 'string' || !id) return;
           const deny = (reason) => send(ws, { t: 'denied', id, reason });
-          if (inMovie && !ws.partner) return send(ws, { t: 'alone', id }); // alone in Movie Room
+          const mvPartner = inMovie ? getMoviePartner(ws) : null;
+          if (inMovie && !mvPartner) return send(ws, { t: 'alone', id }); // alone in Movie Room
           if (inMovie && kind !== 'text') return deny('movie'); // Movie Room is text only
           let dur = 0;
           if (kind === 'text') {
@@ -1519,7 +1630,8 @@ wss.on('connection', (ws, req) => {
         case 'react': {
           if (typeof m.id !== 'string') return;
           const o = { t: 'react', id: m.id.slice(0, 40), emoji: typeof m.emoji === 'string' ? m.emoji.slice(0, 8) : '', uid: ws.id };
-          if (ws.room) toRoom(ws.room, o, ws); else if (ws.partner) send(ws.partner, o);
+          const p = ws.movieRoom ? getMoviePartner(ws) : ws.partner;
+          if (ws.room) toRoom(ws.room, o, ws); else if (p) send(p, o);
           break;
         }
         case 'block':
@@ -1696,6 +1808,8 @@ wss.on('connection', (ws, req) => {
         case 'yt_seek':
         case 'yt_hb': { // Movie Room: persistent state + rate guard + host heartbeat
           const r = ws.movieRoom; if (!r) return;
+          for (const x of r.members) if (x) x.lastAct = now;
+          const mvPartner = getMoviePartner(ws);
           if (m.t === 'yt_load') {
             if (typeof m.v !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(m.v)) return;
             if (r.hostOnly && ws.id !== roomHostUid(r)) return;
@@ -1703,7 +1817,7 @@ wss.on('connection', (ws, req) => {
             if (r.members.length === 2 && r.state.videoId) return;
             clearMoviePending(r);
             r.state = { videoId: m.v, time: 0, playing: true, updatedAt: now };
-            if (ws.partner) send(ws.partner, { t: 'yt_load', v: m.v });
+            if (mvPartner) send(mvPartner, { t: 'yt_load', v: m.v });
             return;
           }
           const ts = +m.ts; if (!isFinite(ts) || ts < 0 || ts > 259200) return;
@@ -1711,7 +1825,7 @@ wss.on('connection', (ws, req) => {
           if (m.t === 'yt_hb') {
             if (ws.id !== roomHostUid(r) || !r.state.videoId) return;
             r.state.time = cleanTs; r.state.updatedAt = now;
-            if (ws.partner) send(ws.partner, { t: 'yt_hb', ts: cleanTs });
+            if (mvPartner) send(mvPartner, { t: 'yt_hb', ts: cleanTs });
             return;
           }
           if (r.hostOnly && ws.id !== roomHostUid(r)) return;
@@ -1726,7 +1840,7 @@ wss.on('connection', (ws, req) => {
           if (m.t === 'yt_play') { r.state.playing = true; r.state.time = cleanTs; r.state.updatedAt = now; }
           else if (m.t === 'yt_pause') { r.state.playing = false; r.state.time = cleanTs; r.state.updatedAt = now; }
           else if (m.t === 'yt_seek') { r.state.time = cleanTs; r.state.updatedAt = now; }
-          if (ws.partner) send(ws.partner, { t: m.t, ts: cleanTs });
+          if (mvPartner) send(mvPartner, { t: m.t, ts: cleanTs });
           break;
         }
         case 'meme_sfx': { // Adda meme sound: only an id travels, the room has one shared 15 second cooldown
@@ -1773,6 +1887,14 @@ wss.on('connection', (ws, req) => {
               await pushFriendsList(u.id);
               notifyFriendsStatus(u.id);
               if (ws.partner && ws.partner.last && ws.partner.last.uid === ws.id) ws.partner.last.userId = u.id;
+              if (ws.partner && ws.partner.user) {
+                db.areFriends(u.id, ws.partner.user.id).then(ok => {
+                  if (ok && ws.readyState === 1 && ws.partner && ws.partner.readyState === 1) {
+                    send(ws, { t: 'friend_chat_state', isFriend: true });
+                    send(ws.partner, { t: 'friend_chat_state', isFriend: true });
+                  }
+                }).catch(() => {});
+              }
             } else {
               send(ws, { t: 'auth_ok', user: null });
             }
@@ -1952,6 +2074,7 @@ wss.on('connection', (ws, req) => {
         r.graceTok = ws.tok;
         r.members = [other];
         other.partner = null;
+        send(other, { t: 'mv_partner_reconnecting' });
         const timer = setTimeout(() => {
           mvGrace.delete(ws.tok);
           if (r.graceTok === ws.tok) {
@@ -2001,7 +2124,7 @@ wss.on('connection', (ws, req) => {
             send(p, { t: 'partner_left' });
           }
         }, 25000);
-        sessionGrace.set(ws.tok, { kind: 'chat', partner: p, pair: pr, timer });
+        sessionGrace.set(ws.tok, { kind: 'chat', partner: p, pair: pr, oldWs: ws, timer });
         scheduleOnline();
         const n = (connPerIp.get(ws.ip) || 1) - 1; if (n > 0) connPerIp.set(ws.ip, n); else connPerIp.delete(ws.ip);
         return;
