@@ -98,13 +98,14 @@ function openOptions() {
 function paintOnline() {
   if (shown !== online) { shown += Math.sign(online - shown) * Math.max(1, Math.floor(Math.abs(online - shown) / 6)); if (Math.abs(online - shown) < 1) shown = online; }
   $$('.oc').forEach(e => e.textContent = shown.toLocaleString());
-  const ot = $('#onlTxt'); if (ot) ot.textContent = inGroup ? `${gcount}/${GROUP_MAX} in this room • You: ${myNick}` : `${shown.toLocaleString()} online`;
+  const ot = $('#onlTxt'); if (ot) ot.textContent = inGroup ? `${gcount}/${GROUP_MAX} · ${myNick}` : `${shown.toLocaleString()} online`;
 }
 setInterval(paintOnline, 120);
 
 /* ---------- socket ---------- */
 let authToken = store.get('stb_auth', ''), authUser = null, canFriend = false;
 let friendsData = { friends: [], incoming: [], outgoing: [] }, guestPendingReqs = [], incomingInvites = [], afterAuthAction = null;
+let wantPrivateCreate = false;
 const sentInvites = new Map();
 function setSentInvite(toUserId, kind, expiresAt) {
   const id = +toUserId; const old = sentInvites.get(id); if (old && old.timer) clearTimeout(old.timer);
@@ -130,6 +131,9 @@ function connect() {
     else if (pendingRoomCode && $('#ageChk').checked) {
       const c = pendingRoomCode; pendingRoomCode = ''; cleanRoomUrl();
       send({ t: 'join_private_room', code: c });
+    } else if (wantPrivateCreate) {
+      wantPrivateCreate = false;
+      send({ t: 'create_private_room' });
     } else if (wantMatch && (!DEMO || findMode === 'movie')) send({ t: 'find', mode: findMode });
     else if (wantGroup) send({ t: 'group_join' });
   };
@@ -175,9 +179,23 @@ function handle(m) {
     case 'movie_ask': onMovieAsk(); break;
     case 'movie_no': onMovieNo(); break;
     case 'mv_joined': onMvJoined(m); break;
-    case 'mv_private': updatePrivUI(!!m.isPrivate, m.code || ''); if (m.expired) toast('Private room expired'); else if (m.isPrivate && wantPrivSheet) { wantPrivSheet = false; openPrivSheet(); } break;
-    case 'mv_private_err': pendingRoomCode = ''; cleanRoomUrl(); toast(m.msg || 'Private room unavailable', 4000); show('home'); break;
-    case 'mv_reconnected': toast('Movie buddy reconnected!'); break;
+    case 'mv_private':
+      updatePrivUI(!!m.isPrivate, m.code || '');
+      if (m.expired) toast('Private room expired');
+      else if (m.isPrivate && wantPrivSheet) { wantPrivSheet = false; openPrivSheet(); }
+      break;
+    case 'mv_private_err':
+      wantPrivateCreate = false; wantPrivSheet = false; pendingRoomCode = ''; cleanRoomUrl();
+      if (m.code === 'cooldown') { toast(m.msg || 'Please wait a few seconds.'); break; }
+      $('#privErrTxt').textContent = m.msg || 'This private room has expired or closed.';
+      show('home'); sheet('privErrSheet', true);
+      break;
+    case 'mv_reconnected':
+      mvMembers = (m && m.members) || 2;
+      mvHostUid = (m && m.hostUid) || mvHostUid;
+      setMovieAloneUI(mvMembers < 2);
+      toast('Movie buddy reconnected!');
+      break;
     case 'reattached': setStatus(''); break;
     case 'partner_reconnecting': setStatus('Stranger reconnecting…'); break;
     case 'partner_reconnected': setStatus(''); break;
@@ -239,6 +257,13 @@ function handleDenied(m) {
   toast(DENY_TXT[m.reason] || 'Message not sent');
 }
 function exitGroupUI() { inGroup = false; $('#chat').classList.remove('group'); $('#whoName').textContent = 'Stranger'; $('#memeBtn').hidden = true; $('#muteBtn').hidden = true; closeTray(); }
+function startPrivateMovie() {
+  wantMatch = false; wantGroup = false; inChat = false; lastKind = 'movie'; findMode = 'movie';
+  exitGroupUI(); exitMovieUI(); wantPrivSheet = true;
+  ensureSocket();
+  if (ws && ws.readyState === 1) { wantPrivateCreate = false; send({ t: 'create_private_room' }); }
+  else wantPrivateCreate = true;
+}
 function findNew(kind) {
   const k = kind || ((lastKind === 'movie' && !mvFromChat) ? 'movie' : 'chat'); // if entered Movie Room from chat, Skip goes back to normal chat
   wantMatch = true; wantGroup = false; inChat = false; demoN = 0; lastKind = k; findMode = k === 'movie' ? 'movie' : mode; exitGroupUI(); exitMovieUI();
@@ -340,7 +365,12 @@ function ageOK() {
   toast('Please tick the box to confirm you are 18 or older'); return false;
 }
 $('#startBtn').onclick = () => { if (ageOK()) findNew('chat'); };
-$('#movieBtn').onclick = () => { if (ageOK()) findNew('movie'); };
+$('#movieBtn').onclick = () => { if (ageOK()) sheet('mvChoiceSheet', true); };
+$('#mvChoiceMatch').onclick = () => { sheet('mvChoiceSheet', false); if (ageOK()) findNew('movie'); };
+$('#mvChoicePriv').onclick = () => { sheet('mvChoiceSheet', false); if (ageOK()) startPrivateMovie(); };
+$('#privErrMatch').onclick = () => { sheet('privErrSheet', false); if (ageOK()) findNew('movie'); };
+$('#privErrCreate').onclick = () => { sheet('privErrSheet', false); if (ageOK()) startPrivateMovie(); };
+$('#privLeaveYes').onclick = () => { sheet('privLeaveSheet', false); disarmSkip(); findNew('movie'); };
 $('#groupBtn').onclick = () => { if (ageOK()) joinGroup(); };
 $('#newBtn').onclick = () => lastKind === 'group' ? joinGroup() : findNew();
 $('#cancelBtn').onclick = () => { wantMatch = false; wantGroup = false; send({ t: 'cancel' }); send({ t: 'group_leave' }); show('home'); };
@@ -348,6 +378,7 @@ let skipArmed = false, skipT;
 function disarmSkip() { skipArmed = false; clearTimeout(skipT); const b = $('#skipBtn'); b.textContent = 'Skip'; b.classList.remove('sure'); }
 $('#skipBtn').onclick = () => {
   if (!inChat) return findNew();
+  if (inMovie && mvPrivate && mvMembers < 2) { sheet('privLeaveSheet', true); return; }
   if (!skipArmed) { // first tap: the button itself asks "Sure?"
     skipArmed = true; const b = $('#skipBtn'); b.textContent = 'Sure?'; b.classList.add('sure');
     skipT = setTimeout(disarmSkip, 3000);
@@ -918,15 +949,55 @@ const tdText = q => q < 50 ? TD_T[q] : TD_D[q - 50];
 const KEY = { wyr: 'usedWYR', nhie: 'usedNHIE', tot: 'usedTOT' };
 
 let game = { phase: 'idle', g: null, starter: false }, gx = {}, offerG = 'td', gameOffered = false;
-let askT = null, syncT = null, applyT = null, gameMode = '', rolling = false, demoGameN = 0;
+let askT = null, syncT = null, applyT = null, gameMode = '', rolling = false, demoGameN = 0, gameOfferT = null, offerSeqT = null, offerGapT = null, gameOfferPending = false;
+function clearOfferPopups() {
+  clearTimeout(gameOfferT); clearTimeout(offerSeqT); clearTimeout(offerGapT);
+  gameOfferT = null; offerSeqT = null; offerGapT = null; gameOfferPending = false;
+  const mb = $('#hdrMovieBtn'), gb = $('#hdrGameBtn');
+  if (mb) mb.hidden = true;
+  if (gb) gb.hidden = true;
+}
+function hideGameOfferPop() { clearOfferPopups(); }
+function showOfferPopup(kind) {
+  const mb = $('#hdrMovieBtn'), gb = $('#hdrGameBtn');
+  if (!mb || !gb) return;
+  if (kind === 'movie') {
+    if (!inChat || inGroup || inMovie || mvInviteState !== 'idle' || game.phase !== 'idle') return;
+    gb.hidden = true; mb.hidden = false;
+    clearTimeout(offerSeqT);
+    offerSeqT = setTimeout(() => {
+      if (mvInviteState === 'idle') mb.hidden = true;
+      offerSeqT = null;
+      if (gameOfferPending && inChat && !inGroup && !inMovie && game.phase === 'idle') {
+        offerGapT = setTimeout(() => {
+          offerGapT = null;
+          if (gameOfferPending) { gameOfferPending = false; showOfferPopup('game'); }
+        }, 5000);
+      }
+    }, 15000);
+  } else {
+    if (!inChat || inGroup || inMovie || game.phase !== 'idle') return;
+    mb.hidden = true; gb.hidden = false;
+    clearTimeout(gameOfferT);
+    gameOfferT = setTimeout(() => {
+      if (game.phase === 'idle') gb.hidden = true;
+      gameOfferT = null;
+    }, 20000);
+  }
+}
 const rand = n => Math.floor(Math.random() * n);
 function gameInit() { offerG = 'td'; gameOffered = false; }
 function updateGameBtn() {
-  const dot = (inChat && !inGroup && !inMovie) && (game.phase === 'asked' || mvInviteState === 'asked');
-  const d = $('#dotsDot'); if (d) d.classList.toggle('on', dot);
+  const inOneOnOne = inChat && !inGroup && !inMovie;
+  const gameAsked = inOneOnOne && game.phase === 'asked';
+  const mvAsked = inOneOnOne && mvInviteState === 'asked';
+  const d = $('#dotsDot'); if (d) d.classList.toggle('on', gameAsked || mvAsked);
+  const md = $('#hdrMovieDot'); if (md) md.classList.toggle('on', mvAsked);
+  const gd = $('#hdrGameDot'); if (gd) gd.classList.toggle('on', gameAsked);
 }
 function gameReset() {
   clearTimeout(askT); clearTimeout(syncT); clearTimeout(applyT);
+  hideGameOfferPop();
   game = { phase: 'idle', g: null, starter: false }; gx = {}; rolling = false;
   $('#gameCard').hidden = true; $('#gameCard').classList.remove('min'); $('#gcMin').textContent = '▾';
   sheet('gameSheet', false); updateGameBtn();
@@ -937,6 +1008,14 @@ function onGameOffer(m) {
   offerG = GAMES[m.g] ? m.g : 'td';
   gameOffered = true;
   updateGameBtn();
+  if (game.phase === 'idle') {
+    const mb = $('#hdrMovieBtn');
+    if ((mb && !mb.hidden) || offerSeqT || offerGapT) {
+      gameOfferPending = true;
+    } else {
+      showOfferPopup('game');
+    }
+  }
 }
 
 function sendState(delay = 250) {
@@ -1064,6 +1143,7 @@ function doStarterSpin(who) {
 
 let wheelDeg = 0;
 function runSpinAnim(r, q, isMe) {
+  localTdSuggestion = null;
   rolling = true; renderGame(); $('#gameCard').hidden = false;
   // Left half (TRUTH) lands under top pointer at +90deg; Right half (DARE) lands at +270deg
   const targetMod = r === 'T' ? 90 : 270;
@@ -1101,11 +1181,12 @@ function renderGame() {
   const G = GAMES[game.g], acts = $('#gcActs'), txt = $('#gcText'), st = $('#gcStatus');
   acts.replaceChildren();
   $('#gcTitle').textContent = G.ico + ' ' + G.name;
-  $('#gcBulb').hidden = game.g !== 'td';
 
   if (game.g === 'td') {
-    if (rolling) { st.textContent = 'Spinning…'; txt.textContent = 'Spinning the wheel…'; return; }
+    if (rolling) { $('#gcBulb').hidden = true; st.textContent = 'Spinning…'; txt.textContent = 'Spinning the wheel…'; return; }
     const myTurn = (game.starter && gx.turn === 0) || (!game.starter && gx.turn === 1);
+    const isAsker = myTurn && gx.tdr != null;
+    $('#gcBulb').hidden = !isAsker;
     st.textContent = myTurn ? 'Your turn' : "Stranger's turn";
     if (gx.tdr != null) {
       const whoMe = (game.starter && gx.tdw === 0) || (!game.starter && gx.tdw === 1);
@@ -1164,7 +1245,9 @@ function renderGame() {
 
 $('#tdWheelWrap').onclick = () => { localTdSuggestion = null; spinTD(); };
 $('#gcBulb').onclick = pickTdSuggestion;
-$('#optGame').onclick = () => {
+$('#hdrMovieBtn').onclick = () => { clearOfferPopups(); $('#optMovie').click(); };
+$('#hdrGameBtn').onclick = () => { clearOfferPopups(); $('#optGame').click(); };
+$('#optGame').onclick = () => { clearOfferPopups();
   sheet('dotsSheet', false);
   const G = GAMES[game.phase === 'idle' ? offerG : game.g];
   if (game.phase === 'idle') {
@@ -1209,9 +1292,14 @@ inp.addEventListener('focus', () => {
 function onGame(m) {
   if (!inChat || inGroup || inMovie) return;
   if (m.a === 'ask') {
-    if (game.phase === 'idle') { game.phase = 'asked'; game.g = GAMES[m.g] ? m.g : 'td'; updateGameBtn(); }
+    if (game.phase === 'idle') {
+      clearOfferPopups();
+      game.phase = 'asked'; game.g = GAMES[m.g] ? m.g : 'td';
+      const gb = $('#hdrGameBtn'); if (gb) gb.hidden = false;
+      updateGameBtn();
+    }
   } else if (m.a === 'go') {
-    clearTimeout(askT);
+    clearTimeout(askT); hideGameOfferPop();
     startPlay(GAMES[m.g] ? m.g : 'td', m.s === 1);
   } else if (m.a === 'end') {
     if (game.phase !== 'idle') {
@@ -1248,6 +1336,7 @@ function onGame(m) {
 /* ---------- Watch Together invite inside a normal 1-on-1 chat ---------- */
 let mvInviteOffered = false, mvInviteState = 'idle', mvFromChat = false;
 function movieInviteReset() {
+  clearOfferPopups();
   mvInviteOffered = false; mvInviteState = 'idle';
   sheet('movieInviteSheet', false);
   updateGameBtn();
@@ -1256,12 +1345,20 @@ function updateMovieBtn() { updateGameBtn(); }
 function onMovieOffer() {
   if (!inChat || inGroup || inMovie) return;
   mvInviteOffered = true; mvInviteState = 'idle'; updateGameBtn();
+  if (game.phase === 'idle') {
+    clearTimeout(gameOfferT); clearTimeout(offerGapT); gameOfferT = null; offerGapT = null;
+    showOfferPopup('movie');
+  }
 }
 function onMovieAsk() {
   if (!inChat || inGroup || inMovie) return;
-  mvInviteOffered = true; mvInviteState = 'asked'; updateGameBtn();
+  clearOfferPopups();
+  mvInviteOffered = true; mvInviteState = 'asked';
+  const mb = $('#hdrMovieBtn'); if (mb) mb.hidden = false;
+  updateGameBtn();
 }
 function onMovieNo() {
+  clearOfferPopups();
   mvInviteOffered = false; mvInviteState = 'idle'; updateGameBtn();
   toast('Stranger declined Watch Together');
 }
@@ -1336,6 +1433,9 @@ function updatePrivUI(isPriv, code) {
   const b = $('#mvPrivBtn'); if (b) { b.hidden = !inMovie; b.classList.toggle('priv-on', mvPrivate); }
   if (mvPrivate && mvPrivCode) $('#privLinkVal').textContent = location.origin + '/?room=' + encodeURIComponent(mvPrivCode);
   else sheet('privRoomSheet', false);
+  if (inMovie && mvMembers < 2) {
+    setStatus(mvPrivate ? 'Private · Waiting…' : 'Public · Waiting…');
+  }
 }
 function loadYT() {
   if (window.YT && window.YT.Player) return Promise.resolve();
@@ -1347,8 +1447,8 @@ function enterMovieUI(meta) {
   $('#movieBox').hidden = false; $('#ytInput').value = ''; curVid = null; $('#mvHint').hidden = true; $('#mvGone').hidden = true;
   mvHostUid = (meta && meta.hostUid) || 0;
   mvMembers = (meta && meta.members) || 2;
-  wantPrivSheet = false;
   updatePrivUI(!!(meta && meta.isPrivate), (meta && meta.privateCode) || '');
+  if (mvMembers < 2) setMovieAloneUI(true);
   showMv('Paste a YouTube link above and press Play. You both watch together.');
   clearInterval(ytPoll); ytPoll = setInterval(seekWatch, 500);
   clearInterval(ytHb); ytHb = setInterval(() => {
@@ -1364,8 +1464,8 @@ function destroyPlayer() { try { if (player && player.destroy) player.destroy();
 function setMovieAloneUI(alone) {
   $('#inp').disabled = !!alone;
   $('#sendBtn').disabled = !!alone;
-  $('#inp').placeholder = alone ? 'Waiting for someone to join you…' : 'Type a message';
-  setStatus(alone ? 'Waiting for someone to join…' : '');
+  $('#inp').placeholder = alone ? 'Waiting for buddy…' : 'Type a message';
+  setStatus(alone ? (mvPrivate ? 'Private · Waiting…' : 'Public · Waiting…') : '');
 }
 function stopMvWait() { clearTimeout(mvGoneT); mvGoneT = null; }
 function exitMovieUI() {
@@ -1901,7 +2001,7 @@ $('#privCopyBtn').onclick = () => {
     setTimeout(() => { $('#privCopyBtn').textContent = 'Copy Link'; }, 1800);
   }).catch(() => toast('Copy failed'));
 };
-$('#privUnlockBtn').onclick = () => { send({ t: 'mv_private_set', on: false }); sheet('privRoomSheet', false); toast('Room is now public'); };
+$('#privUnlockBtn').onclick = () => { send({ t: 'mv_private_set', on: false }); sheet('privRoomSheet', false); toast(mvMembers < 2 ? 'Room is now public — waiting for someone to join…' : 'Room is now public'); };
 $('#ageModalYes').onclick = () => {
   $('#ageChk').checked = true; $('#ageChk').dispatchEvent(new Event('change'));
   sheet('ageModalSheet', false);

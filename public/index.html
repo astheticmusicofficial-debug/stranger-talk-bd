@@ -80,6 +80,8 @@
     <div class="ava"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4.5"/><path d="M3 22c0-5 4-8 9-8s9 3 9 8z"/></svg></div>
     <div class="who"><b id="whoName">Stranger</b><small id="status" style="display:none"></small><small class="onl" id="onl"><span class="dot"></span><span id="onlTxt">0 online</span></small></div>
     <button class="ib fheadbtn" id="chatFriendsBtn" aria-label="Friends" title="Friends"><svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/></svg><i class="fdot" id="chatFdot"></i></button>
+    <button class="ib fheadbtn hdr-pop" id="hdrMovieBtn" hidden aria-label="Watch Together" title="Watch Together">🎬<i class="fdot" id="hdrMovieDot"></i></button>
+    <button class="ib fheadbtn hdr-pop" id="hdrGameBtn" hidden aria-label="Truth &amp; Dare" title="Truth &amp; Dare">🎲<i class="fdot" id="hdrGameDot"></i></button>
     <button class="ib" id="mvPrivBtn" hidden aria-label="Private room lock" title="Private Room"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 5V3H5v16l7 2V6L5 3"/><path d="M14 19h-2"/><rect x="13" y="10" width="8" height="6" rx="1.5" fill="currentColor" stroke="none"/><path d="M15 10V8.5a2 2 0 0 1 4 0V10"/></svg></button>
     <button class="ib" id="muteBtn" hidden aria-label="Mute or unmute meme sounds">🔊</button>
     <button class="ib fheadbtn" id="dotsBtn" aria-label="More">⋮<i class="fdot" id="dotsDot"></i></button>
@@ -186,6 +188,28 @@
     </div>
   </div>
   <div class="btns" style="margin-top:12px"><button class="s" id="frLogoutBtn" hidden>Log out</button><button class="s" id="frAuthBtn" hidden>Log in / Sign up</button><button class="p" data-close>Close</button></div>
+</div></div>
+
+<div class="sheet" id="mvChoiceSheet"><div class="card">
+  <h3>Watch Together</h3>
+  <p>Watch YouTube videos in sync with a stranger or create a private link for a friend.</p>
+  <div class="reasons">
+    <button id="mvChoiceMatch">🎬 Match Stranger<small>Pair with someone new in Watch Together</small></button>
+    <button id="mvChoicePriv">🔒 Create Private Room<small>Get a shareable link for one friend</small></button>
+  </div>
+  <div class="btns" style="margin-top:10px"><button class="s" data-close>Cancel</button></div>
+</div></div>
+
+<div class="sheet" id="privLeaveSheet"><div class="card">
+  <h3>Leave this private room?</h3>
+  <p>Your invite link will stop working.</p>
+  <div class="btns"><button class="s" data-close>Stay</button><button class="p" id="privLeaveYes">Leave room</button></div>
+</div></div>
+
+<div class="sheet" id="privErrSheet"><div class="card">
+  <h3>Private Room Unavailable</h3>
+  <p id="privErrTxt"></p>
+  <div class="btns" style="flex-wrap:wrap"><button class="p" id="privErrMatch">🎬 Match Stranger</button><button class="s" id="privErrCreate">🔒 Create Private Room</button><button class="s" data-close>Close</button></div>
 </div></div>
 
 <div class="sheet" id="privRoomSheet"><div class="card">
