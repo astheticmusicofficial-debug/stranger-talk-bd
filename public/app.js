@@ -82,6 +82,15 @@ function openOptions() {
   const safety = inChat && !inGroup;
   $('#safetyOpts').style.display = safety ? '' : 'none';
   $('#groupHint').style.display = inGroup ? '' : 'none';
+  const showFriend = inChat && !inGroup && canFriend;
+  const showGame = inChat && !inGroup && !inMovie && (gameOffered || game.phase !== 'idle');
+  const showMv = inChat && !inGroup && !inMovie && mvInviteOffered && game.phase === 'idle';
+  $('#optFriend').style.display = showFriend ? '' : 'none';
+  $('#optGame').style.display = showGame ? '' : 'none';
+  $('#optMovie').style.display = showMv ? '' : 'none';
+  $('#dotsChatOpts').style.display = (showFriend || showGame || showMv) ? '' : 'none';
+  if (showGame) $('#optGameSub').textContent = game.phase === 'asked' ? 'Stranger invited you! Tap to answer' : 'Play Truth & Dare together';
+  if (showMv) $('#optMovieSub').textContent = mvInviteState === 'asked' ? 'Stranger invited you! Tap to answer' : 'Watch YouTube videos in sync';
   paintSoundSw(); sheet('dotsSheet', true);
 }
 
@@ -94,19 +103,56 @@ function paintOnline() {
 setInterval(paintOnline, 120);
 
 /* ---------- socket ---------- */
+let authToken = store.get('stb_auth', ''), authUser = null, canFriend = false;
+let friendsData = { friends: [], incoming: [], outgoing: [] }, guestPendingReqs = [], incomingInvites = [], afterAuthAction = null;
+const sentInvites = new Map();
+function setSentInvite(toUserId, kind, expiresAt) {
+  const id = +toUserId; const old = sentInvites.get(id); if (old && old.timer) clearTimeout(old.timer);
+  const exp = expiresAt || (Date.now() + 120000);
+  const timer = setTimeout(() => { sentInvites.delete(id); renderFriendsSheet(); }, Math.max(1000, exp - Date.now()));
+  sentInvites.set(id, { kind, expiresAt: exp, timer });
+  renderFriendsSheet();
+}
+function clearSentInvite(toUserId) {
+  const id = +toUserId; const old = sentInvites.get(id);
+  if (old) { if (old.timer) clearTimeout(old.timer); sentInvites.delete(id); renderFriendsSheet(); }
+}
+let reconnectTries = 0, reconnectT = null;
 function connect() {
   if (ws && ws.readyState <= 1) return;
   const sock = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
   ws = sock; let opened = false;
-  sock.onopen = () => { opened = true; clearTimeout(slotT); send({ t: 'hello', tok }); if (wantMatch && (!DEMO || findMode === 'movie')) send({ t: 'find', mode: findMode }); if (wantGroup) send({ t: 'group_join' }); };
+  sock.onopen = () => {
+    opened = true; reconnectTries = 0; clearTimeout(slotT); clearTimeout(reconnectT);
+    send({ t: 'hello', tok });
+    if (authToken) send({ t: 'auth', token: authToken });
+    if (inChat) setStatus('');
+    else if (pendingRoomCode && $('#ageChk').checked) {
+      const c = pendingRoomCode; pendingRoomCode = ''; cleanRoomUrl();
+      send({ t: 'join_private_room', code: c });
+    } else if (wantMatch && (!DEMO || findMode === 'movie')) send({ t: 'find', mode: findMode });
+    else if (wantGroup) send({ t: 'group_join' });
+  };
   sock.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch { return; } handle(m); };
   sock.onclose = () => {
     if (sock !== ws) return;
-    if (!opened) { if (wantMatch || wantGroup) waitForSlot(); return; } // server busy: keep the normal searching screen and retry quietly
-    if (inChat) partnerGone(inGroup ? 'Connection lost.' : 'Connection lost. Please find a new stranger.');
+    if (!opened) { if (wantMatch || wantGroup) waitForSlot(); else if (inChat && autoReconnect && reconnectTries < 4) scheduleSilentReconnect(); return; }
+    if (inChat && autoReconnect) scheduleSilentReconnect();
     else if ((wantMatch || wantGroup) && autoReconnect) setTimeout(connect, 1500);
   };
 }
+function scheduleSilentReconnect() {
+  if (reconnectTries >= 4) {
+    partnerGone(inGroup ? 'Connection lost.' : 'Connection lost. Please find a new stranger.');
+    return;
+  }
+  const delays = [1000, 2000, 4000, 6000];
+  const d = delays[reconnectTries++] || 4000;
+  setStatus('Reconnecting…');
+  clearTimeout(reconnectT);
+  reconnectT = setTimeout(() => { if (inChat && autoReconnect) connect(); }, d);
+}
+setInterval(() => { if (ws && ws.readyState === 1) send({ t: 'ka' }); }, 22000);
 // When the server is full we never show an error. The visitor stays on "Looking for a stranger…" and a tiny
 // /slot check (no open connection) runs every 3-5 seconds. When a seat is free, the connection opens.
 function waitForSlot() {
@@ -129,6 +175,12 @@ function handle(m) {
     case 'movie_ask': onMovieAsk(); break;
     case 'movie_no': onMovieNo(); break;
     case 'mv_joined': onMvJoined(m); break;
+    case 'mv_private': updatePrivUI(!!m.isPrivate, m.code || ''); if (m.expired) toast('Private room expired'); else if (m.isPrivate && wantPrivSheet) { wantPrivSheet = false; openPrivSheet(); } break;
+    case 'mv_private_err': pendingRoomCode = ''; cleanRoomUrl(); toast(m.msg || 'Private room unavailable', 4000); show('home'); break;
+    case 'mv_reconnected': toast('Movie buddy reconnected!'); break;
+    case 'reattached': setStatus(''); break;
+    case 'partner_reconnecting': setStatus('Stranger reconnecting…'); break;
+    case 'partner_reconnected': setStatus(''); break;
     case 'mv_partner_left': onMvPartnerLeft(m); break;
     case 'alone': toast('Nobody else is in the room yet'); break;
     case 'yt_ask': onYtAsk(m); break;
@@ -156,6 +208,16 @@ function handle(m) {
     case 'typing': typingUI(m.on, m.kind, m.nick); break;
     case 'react': setReact(m.id, inGroup ? String(m.uid) : 'them', m.emoji); break;
     case 'partner_left': if (!DEMO) { sndLeft(); partnerGone('Stranger left the chat.', true); } break;
+    case 'auth_ok': onAuthOk(m.user); break;
+    case 'friends_list': friendsData = { friends: m.friends || [], incoming: m.incoming || [], outgoing: m.outgoing || [] }; paintFriendDots(); renderFriendsSheet(); break;
+    case 'friend_req_in': onFriendReqIn(m); break;
+    case 'friend_ok': onFriendReqOk(m); break;
+    case 'friend_err': toast(m.msg || 'Could not send request'); break;
+    case 'friend_accepted': toast('👋 ' + m.fromName + ' accepted your friend request!'); if (authUser) send({ t: 'friends_list' }); break;
+    case 'friend_invite': onFriendInviteIn(m); break;
+    case 'friend_invite_sent': toast(m.kind === 'movie' ? '🎬 Movie Room invite sent' : '💬 Chat invite sent'); if (m.toUserId) setSentInvite(m.toUserId, m.kind, m.expiresAt); break;
+    case 'friend_invite_no': toast((m.fromName || 'Friend') + ' is busy right now'); if (m.fromUserId) clearSentInvite(m.fromUserId); break;
+    case 'friend_invite_clear': if (m.toUserId) clearSentInvite(m.toUserId); break;
   }
 }
 
@@ -185,12 +247,27 @@ function findNew(kind) {
   show('search');
   if (DEMO && k !== 'movie') setTimeout(() => { if (wantMatch && !inChat) startChat(); }, 1500 + Math.random() * 1000);
 }
+let inlineFriendShown = false, inlineFriendT = null;
+function maybeShowInlineFriend() {
+  if (inlineFriendShown || !inChat || inGroup || !canFriend) return;
+  inlineFriendShown = true; clearTimeout(inlineFriendT);
+  const c = document.createElement('div'); c.className = 'chip fr-inline';
+  c.innerHTML = '<span>👋 Enjoying the chat?</span><button>Add Friend</button>';
+  c.querySelector('button').onclick = () => requestAddFriend({});
+  const box = $('#msgs'), near = box.scrollHeight - box.scrollTop - box.clientHeight < 160;
+  box.insertBefore(c, $('#typing')); if (near) box.scrollTop = box.scrollHeight;
+}
 function startChat(kind, meta) {
   unseen.clear(); matchAt = Date.now(); exchanged = 0; gameReset(); gameInit(); movieInviteReset();
   inChat = true; disarmSkip(); exitGroupUI();
+  canFriend = !!(meta && meta.canFriend);
+  inlineFriendShown = false; clearTimeout(inlineFriendT);
+  if (canFriend) inlineFriendT = setTimeout(maybeShowInlineFriend, 45000);
+  $('#optFriend').disabled = false;
   inMovie = kind === 'movie'; lastKind = inMovie ? 'movie' : 'chat'; mvFromChat = false;
   $('#chat').classList.toggle('movie', inMovie);
   if (inMovie) enterMovieUI(meta); else exitMovieUI();
+  if (meta && meta.reconnected) sysChip('🔄 Reconnected to your Movie Room');
   $('#warnChip').textContent = inMovie ? '🎬 Movie Room for two. Paste a YouTube link above and press Play. Text chat only. Never share money, OTPs or passwords.' : '🔒 You are chatting with a real stranger. Chats are temporary and deleted when you leave. Never share money, OTPs or passwords.';
   $$('#msgs .row, #msgs .chip:not(:nth-child(-n+2))').forEach(e => e.remove());
   clearMsgs(); setReply(null); typingUI(false);
@@ -202,11 +279,12 @@ function startChat(kind, meta) {
   setTimeout(() => $('#inp').focus(), 150);
 }
 function partnerGone(text, canReport) {
-  inChat = false; disarmSkip(); typingUI(false);
+  inChat = false; disarmSkip(); typingUI(false); clearTimeout(inlineFriendT);
   $('#newBtn').textContent = lastKind === 'group' ? 'Rejoin আড্ডাবাজি' : 'Find a new stranger';
   gameReset(); movieInviteReset(); closeTray();
   exitMovieUI();
   const rb = $('#reportLastBtn'); rb.hidden = !(canReport && (lastKind === 'chat' || lastKind === 'movie')); rb.disabled = false; rb.textContent = '🚩 Report';
+  const fb = $('#addFriendLastBtn'); fb.hidden = !(canReport && canFriend && (lastKind === 'chat' || lastKind === 'movie')); fb.disabled = false; fb.textContent = '👋 Add Friend';
   paintAdda();
   setStatus('left the chat');
   $('#goneTxt').textContent = text;
@@ -223,6 +301,7 @@ function joinGroup() {
 }
 function startGroup(m) {
   inGroup = true; wantGroup = false; inChat = true; lastKind = 'group'; myNick = m.nick; myUid = m.uid; gcount = m.count; disarmSkip();
+  canFriend = false; clearTimeout(inlineFriendT);
   addaSoundsPaused = !!m.soundsPaused;
   groupJoinedAt = Date.now(); memeUntil = Date.now() + (m.memeCd || 0); gameReset(); movieInviteReset(); $('#memeBtn').hidden = false; $('#muteBtn').hidden = false; paintMute(); paintMemeCd();
   $$('#msgs .row, #msgs .chip:not(:nth-child(-n+2))').forEach(e => e.remove());
@@ -414,7 +493,7 @@ document.addEventListener('visibilitychange', () => {
   unseen.forEach(id => send({ t: 'seen', id })); unseen.clear();
 });
 function incoming(m) {
-  addMsg(m, false); typingUI(false); markSeen(m.id); sndRecv(); if (!inGroup) { exchanged++; updateGameBtn(); }
+  addMsg(m, false); typingUI(false); markSeen(m.id); sndRecv(); if (!inGroup) { exchanged++; updateGameBtn(); if (exchanged >= 8) maybeShowInlineFriend(); }
   if (document.hidden && navigator.vibrate) navigator.vibrate(40);
 }
 let tTimer;
@@ -447,6 +526,7 @@ EMOJIS.forEach(e => { const b = document.createElement('button'); b.textContent 
 function openMenu(id) {
   const r = msgs.get(id); if (!r) return; menuId = id;
   $('#actReport').style.display = (inGroup && !r.mine && r.uid) ? 'block' : 'none';
+  $('#actFriend').style.display = (inGroup && !r.mine && r.uid) ? 'block' : 'none';
   const bub = r.el.querySelector('.bubble').getBoundingClientRect();
   const m = $('#menu'); m.classList.add('on');
   const w = m.offsetWidth, h = m.offsetHeight;
@@ -459,6 +539,7 @@ document.addEventListener('pointerdown', e => { if (!e.target.closest('#menu') &
 $('#msgs').addEventListener('scroll', closeMenu);
 $('#actReply').onclick = () => { const id = menuId; closeMenu(); setReply(id); };
 $('#actReport').onclick = () => { const r = msgs.get(menuId); closeMenu(); if (!r || r.mine || !r.uid) return; reportTarget = r.uid; sheet('reportSheet', true); };
+$('#actFriend').onclick = () => { const r = msgs.get(menuId); closeMenu(); if (!r || r.mine || !r.uid) return; requestAddFriend({ uid: r.uid }); };
 
 function bindGestures(row, id) {
   row.querySelector('.more').onclick = e => { e.stopPropagation(); openMenu(id); };
@@ -841,14 +922,8 @@ let askT = null, syncT = null, applyT = null, gameMode = '', rolling = false, de
 const rand = n => Math.floor(Math.random() * n);
 function gameInit() { offerG = 'td'; gameOffered = false; }
 function updateGameBtn() {
-  const b = $('#gameBtn'), ok = inChat && !inGroup && !inMovie && (gameOffered || game.phase !== 'idle');
-  b.hidden = !ok;
-  if (ok) {
-    b.firstChild.textContent = GAMES[game.phase === 'idle' ? offerG : game.g].ico;
-    b.classList.toggle('glow', game.phase === 'idle');
-    b.classList.toggle('ask', game.phase === 'asked');
-  }
-  updateMovieBtn();
+  const dot = (inChat && !inGroup && !inMovie) && (game.phase === 'asked' || mvInviteState === 'asked');
+  const d = $('#dotsDot'); if (d) d.classList.toggle('on', dot);
 }
 function gameReset() {
   clearTimeout(askT); clearTimeout(syncT); clearTimeout(applyT);
@@ -987,18 +1062,23 @@ function doStarterSpin(who) {
   runSpinAnim(r, q, who === 0);
 }
 
+let wheelDeg = 0;
 function runSpinAnim(r, q, isMe) {
   rolling = true; renderGame(); $('#gameCard').hidden = false;
-  let i = 0;
-  const iv = setInterval(() => { $('#gcStatus').textContent = (i++ % 2 ? '🟢 Truth' : '🔴 Dare'); }, 90);
+  // Left half (TRUTH) lands under top pointer at +90deg; Right half (DARE) lands at +270deg
+  const targetMod = r === 'T' ? 90 : 270;
+  const curMod = ((wheelDeg % 360) + 360) % 360;
+  const delta = (targetMod - curMod + 360) % 360;
+  wheelDeg += 720 + delta;
+  const w = $('#tdWheel'); if (w) w.style.transform = `rotate(${wheelDeg}deg)`;
   setTimeout(() => {
-    clearInterval(iv); rolling = false;
+    rolling = false;
     if (game.phase !== 'play') return;
     renderGame();
     if (DEMO && !isMe === false && gx.turn === 1) {
       setTimeout(() => { if (game.phase === 'play' && gx.turn === 1) doStarterSpin(1); }, 2500);
     }
-  }, 900);
+  }, 1250);
 }
 
 function btn(label, fn, cls, dis) {
@@ -1008,6 +1088,12 @@ function btn(label, fn, cls, dis) {
   return b;
 }
 
+let localTdSuggestion = null;
+function pickTdSuggestion() {
+  const wantDare = gx.tdr === 'D' ? true : (gx.tdr === 'T' ? false : Math.random() < 0.5);
+  localTdSuggestion = wantDare ? draw('usedTD', 50, 100) : draw('usedTD', 0, 50);
+  renderGame();
+}
 function renderGame() {
   const card = $('#gameCard');
   if (game.phase !== 'play') { card.hidden = true; return; }
@@ -1015,18 +1101,19 @@ function renderGame() {
   const G = GAMES[game.g], acts = $('#gcActs'), txt = $('#gcText'), st = $('#gcStatus');
   acts.replaceChildren();
   $('#gcTitle').textContent = G.ico + ' ' + G.name;
+  $('#gcBulb').hidden = game.g !== 'td';
 
   if (game.g === 'td') {
-    if (rolling) { st.textContent = 'Spinning…'; txt.textContent = '🎲 Spinning the wheel…'; return; }
+    if (rolling) { st.textContent = 'Spinning…'; txt.textContent = 'Spinning the wheel…'; return; }
     const myTurn = (game.starter && gx.turn === 0) || (!game.starter && gx.turn === 1);
-    st.textContent = myTurn ? 'Your turn' : 'Waiting for Stranger…';
-    if (gx.tdr != null && gx.tdq != null) {
+    st.textContent = myTurn ? 'Your turn' : "Stranger's turn";
+    if (gx.tdr != null) {
       const whoMe = (game.starter && gx.tdw === 0) || (!game.starter && gx.tdw === 1);
-      txt.textContent = (gx.tdr === 'T' ? 'TRUTH' : 'DARE') + ' (' + (whoMe ? 'You' : 'Stranger') + '): ' + tdText(gx.tdq);
+      const head = (gx.tdr === 'T' ? 'TRUTH' : 'DARE') + ' · ' + (whoMe ? 'You' : 'Stranger') + '!';
+      txt.textContent = localTdSuggestion != null ? `${head} 💡 ${tdText(localTdSuggestion)}` : `${head} ${myTurn ? 'Tap wheel to spin' : 'Ask or do your turn!'}`;
     } else {
-      txt.textContent = myTurn ? 'Tap Spin to get a Truth or Dare!' : "Stranger's turn to spin…";
+      txt.textContent = localTdSuggestion != null ? `💡 ${tdText(localTdSuggestion)}` : (myTurn ? 'Tap the wheel to spin!' : "Stranger's turn to spin…");
     }
-    if (myTurn) acts.appendChild(btn('🎲 Spin', spinTD));
     return;
   }
 
@@ -1075,7 +1162,10 @@ function renderGame() {
   }
 }
 
-$('#gameBtn').onclick = () => {
+$('#tdWheelWrap').onclick = () => { localTdSuggestion = null; spinTD(); };
+$('#gcBulb').onclick = pickTdSuggestion;
+$('#optGame').onclick = () => {
+  sheet('dotsSheet', false);
   const G = GAMES[game.phase === 'idle' ? offerG : game.g];
   if (game.phase === 'idle') {
     gameMode = 'ask'; $('#gameQ').textContent = 'Want to play ' + G.name + '?';
@@ -1159,31 +1249,24 @@ function onGame(m) {
 let mvInviteOffered = false, mvInviteState = 'idle', mvFromChat = false;
 function movieInviteReset() {
   mvInviteOffered = false; mvInviteState = 'idle';
-  $('#movieInviteBtn').hidden = true; $('#movieInviteBtn').classList.remove('ask');
   sheet('movieInviteSheet', false);
+  updateGameBtn();
 }
-function updateMovieBtn() {
-  const b = $('#movieInviteBtn');
-  const showBtn = inChat && !inGroup && !inMovie && mvInviteOffered && game.phase === 'idle';
-  b.hidden = !showBtn;
-  if (showBtn) {
-    b.classList.toggle('glow', mvInviteState === 'idle');
-    b.classList.toggle('ask', mvInviteState === 'asked');
-  }
-}
+function updateMovieBtn() { updateGameBtn(); }
 function onMovieOffer() {
   if (!inChat || inGroup || inMovie) return;
-  mvInviteOffered = true; mvInviteState = 'idle'; updateMovieBtn();
+  mvInviteOffered = true; mvInviteState = 'idle'; updateGameBtn();
 }
 function onMovieAsk() {
   if (!inChat || inGroup || inMovie) return;
-  mvInviteOffered = true; mvInviteState = 'asked'; updateMovieBtn();
+  mvInviteOffered = true; mvInviteState = 'asked'; updateGameBtn();
 }
 function onMovieNo() {
-  mvInviteOffered = false; mvInviteState = 'idle'; updateMovieBtn();
+  mvInviteOffered = false; mvInviteState = 'idle'; updateGameBtn();
   toast('Stranger declined Watch Together');
 }
-$('#movieInviteBtn').onclick = () => {
+$('#optMovie').onclick = () => {
+  sheet('dotsSheet', false);
   if (mvInviteState === 'idle') {
     $('#mvInvQ').textContent = 'Want to watch a movie together on YouTube?';
     $('#mvInvP').textContent = 'Both of you will move into a Watch Together room. Chat stays on screen.';
@@ -1238,6 +1321,22 @@ function ytId(raw) {
 }
 let ytIgnorePlay = false, player = null, ytReady = false, ytP = null, curVid = null, ytRemote = 0, baseT = 0, baseAt = 0, ytPoll = null, ytHb = null;
 let mvHostUid = 0, mvMembers = 2, mvAutoplayT = null, mvExpT = 0, mvExpAt = 0, mvExpPlaying = false, mvGoneT = null, mvWaitIv = null, mvWaitShow = false;
+let mvHostOnly = false, mvQueue = [], mvMood = 'cinema';
+let mvPrivate = false, mvPrivCode = '', wantPrivSheet = false;
+let pendingRoomCode = new URLSearchParams(location.search).get('room') || '';
+function cleanRoomUrl() { try { const u = new URL(location.href); if (u.searchParams.has('room')) { u.searchParams.delete('room'); history.replaceState(null, '', u.pathname + u.search + u.hash); } } catch {} }
+function openPrivSheet() {
+  if (!mvPrivCode) return;
+  $('#privLinkVal').textContent = location.origin + '/?room=' + encodeURIComponent(mvPrivCode);
+  $('#privCopyBtn').textContent = 'Copy Link';
+  sheet('privRoomSheet', true);
+}
+function updatePrivUI(isPriv, code) {
+  mvPrivate = !!isPriv; mvPrivCode = code || '';
+  const b = $('#mvPrivBtn'); if (b) { b.hidden = !inMovie; b.classList.toggle('priv-on', mvPrivate); }
+  if (mvPrivate && mvPrivCode) $('#privLinkVal').textContent = location.origin + '/?room=' + encodeURIComponent(mvPrivCode);
+  else sheet('privRoomSheet', false);
+}
 function loadYT() {
   if (window.YT && window.YT.Player) return Promise.resolve();
   if (!ytP) ytP = new Promise((res, rej) => { window.onYouTubeIframeAPIReady = res; loadScript('https://www.youtube.com/iframe_api').catch(rej); setTimeout(() => rej(new Error('timeout')), 15000); }).catch(e => { ytP = null; throw e; });
@@ -1248,6 +1347,8 @@ function enterMovieUI(meta) {
   $('#movieBox').hidden = false; $('#ytInput').value = ''; curVid = null; $('#mvHint').hidden = true; $('#mvGone').hidden = true;
   mvHostUid = (meta && meta.hostUid) || 0;
   mvMembers = (meta && meta.members) || 2;
+  wantPrivSheet = false;
+  updatePrivUI(!!(meta && meta.isPrivate), (meta && meta.privateCode) || '');
   showMv('Paste a YouTube link above and press Play. You both watch together.');
   clearInterval(ytPoll); ytPoll = setInterval(seekWatch, 500);
   clearInterval(ytHb); ytHb = setInterval(() => {
@@ -1260,9 +1361,17 @@ function enterMovieUI(meta) {
   }
 }
 function destroyPlayer() { try { if (player && player.destroy) player.destroy(); } catch {} player = null; ytReady = false; curVid = null; $('#mvHost').replaceChildren(); }
-function stopMvWait() { clearInterval(mvWaitIv); mvWaitIv = null; clearTimeout(mvGoneT); mvGoneT = null; }
+function setMovieAloneUI(alone) {
+  $('#inp').disabled = !!alone;
+  $('#sendBtn').disabled = !!alone;
+  $('#inp').placeholder = alone ? 'Waiting for someone to join you…' : 'Type a message';
+  setStatus(alone ? 'Waiting for someone to join…' : '');
+}
+function stopMvWait() { clearTimeout(mvGoneT); mvGoneT = null; }
 function exitMovieUI() {
   inMovie = false; mvFromChat = false; $('#chat').classList.remove('movie'); $('#movieBox').hidden = true; $('#mvGone').hidden = true;
+  wantPrivSheet = false; updatePrivUI(false, '');
+  setMovieAloneUI(false);
   sheet('ytAskSheet', false);
   clearInterval(ytPoll); clearInterval(ytHb); clearTimeout(mvAutoplayT); stopMvWait(); destroyPlayer();
 }
@@ -1411,13 +1520,7 @@ function onMvPartnerLeft(m) {
   if (!inMovie) return;
   mvMembers = 1; mvHostUid = (m && m.hostUid) || myUid;
   stopMvWait();
-  mvWaitShow = true;
-  setStatus('Waiting for someone to join…');
-  mvWaitIv = setInterval(() => {
-    if (!inMovie || mvMembers !== 1) return stopMvWait();
-    mvWaitShow = !mvWaitShow;
-    setStatus(mvWaitShow ? 'Waiting for someone to join…' : '');
-  }, 4000);
+  setMovieAloneUI(true);
   $('#mvGone').hidden = false;
   $('#mvReportBtn').disabled = false; $('#mvReportBtn').textContent = '🚩 Report';
   mvGoneT = setTimeout(() => { $('#mvGone').hidden = true; }, 5000);
@@ -1427,7 +1530,8 @@ function onMvJoined(m) {
   mvMembers = (m && m.members) || 2;
   mvHostUid = (m && m.hostUid) || mvHostUid;
   stopMvWait();
-  setStatus('');
+  setMovieAloneUI(false);
+  if (m && typeof m.isPrivate === 'boolean') updatePrivUI(m.isPrivate, m.privateCode || '');
   $('#mvGone').hidden = true;
   sysChip('— New stranger joined —');
   if (mvHostUid === myUid && curVid && player && ytReady) {
@@ -1549,7 +1653,226 @@ function setTheme(t) { $$('#themeSeg button').forEach(b => b.classList.toggle('s
 $('#themeBtn').onclick = () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
 setTheme(store.get('theme', matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
 
+/* ---------- Optional Account & No-Drop Friend Requests ---------- */
+function paintFriendDots() {
+  const hasPending = (friendsData.incoming && friendsData.incoming.length > 0) || guestPendingReqs.length > 0 || incomingInvites.length > 0;
+  $('#homeFdot').classList.toggle('on', hasPending);
+  $('#chatFdot').classList.toggle('on', hasPending);
+  $('#homeFriendsTxt').textContent = authUser ? authUser.uname : 'Friends';
+}
+function onAuthOk(u) {
+  authUser = u || null;
+  if (!authUser) { authToken = ''; store.set('stb_auth', ''); friendsData = { friends: [], incoming: [], outgoing: [] }; }
+  paintFriendDots();
+  renderFriendsSheet();
+  if (authUser && afterAuthAction) {
+    const act = afterAuthAction; afterAuthAction = null;
+    if (act.type === 'send_req') send({ t: 'friend_req', target: act.target, uid: act.uid });
+    else if (act.type === 'accept_guest') send({ t: 'friend_accept', fromUserId: act.fromUserId });
+  }
+}
+function onFriendReqIn(m) {
+  if (m.isGuest || !authUser) {
+    if (!guestPendingReqs.some(x => x.fromUserId === m.fromUserId)) guestPendingReqs.push({ fromUserId: m.fromUserId, fromName: m.fromName });
+    paintFriendDots();
+    if (inChat) sysChip('👋 ' + m.fromName + ' sent you a friend request (tap 👥 to accept)');
+  } else {
+    send({ t: 'friends_list' });
+    if (inChat) sysChip('👋 ' + m.fromName + ' sent you a friend request');
+  }
+}
+
+function onFriendReqOk(m) {
+  toast(m.status === 'accepted' ? '🎉 You are now friends!' : m.status === 'already' ? 'Already friends or request pending' : '👋 Friend request sent!');
+  $('#optFriend').disabled = true;
+  if ($('#addFriendLastBtn')) $('#addFriendLastBtn').disabled = true;
+}
+function onFriendInviteIn(m) {
+  if (!incomingInvites.some(x => x.fromUserId === m.fromUserId && x.kind === m.kind)) {
+    incomingInvites.push({ fromUserId: m.fromUserId, fromName: m.fromName, kind: m.kind });
+  }
+  paintFriendDots();
+  renderFriendsSheet();
+}
+function requestAddFriend(opts) {
+  if (DEMO) return toast('Friends require a real connection (not Demo mode)');
+  if (!authUser) {
+    afterAuthAction = Object.assign({ type: 'send_req' }, opts || {});
+    openAuthModal('signup', 'Create a username & password to send this friend request (your chat will stay open).');
+    return;
+  }
+  send(Object.assign({ t: 'friend_req' }, opts || {}));
+}
+$('#optFriend').onclick = () => { sheet('dotsSheet', false); requestAddFriend({}); };
+$('#addFriendLastBtn').onclick = () => requestAddFriend({ target: 'last' });
+
+let authTab = 'signup';
+function setAuthTab(tab) {
+  authTab = tab;
+  $$('#authTabs button').forEach(b => b.classList.toggle('sel', b.dataset.tab === tab));
+  $('#authRec').hidden = tab !== 'reset';
+  $('#authPass').placeholder = tab === 'reset' ? 'New password (4+ characters)' : 'Password (4+ characters)';
+  $('#authSubmit').textContent = tab === 'signup' ? 'Create account' : tab === 'login' ? 'Log in' : 'Reset password';
+  $('#authErr').textContent = '';
+}
+$$('#authTabs button').forEach(b => b.onclick = () => setAuthTab(b.dataset.tab));
+function openAuthModal(tab, contextMsg) {
+  setAuthTab(tab || 'signup');
+  $('#authContext').textContent = contextMsg || 'Create a username & password to add friends (no email or phone needed).';
+  $('#authUser').value = ''; $('#authPass').value = ''; $('#authRec').value = '';
+  sheet('authSheet', true);
+  setTimeout(() => $('#authUser').focus(), 100);
+}
+$('#authSubmit').onclick = async () => {
+  const username = $('#authUser').value.trim(), password = $('#authPass').value, recoveryCode = $('#authRec').value.trim();
+  $('#authErr').textContent = '';
+  const ep = authTab === 'signup' ? '/api/auth/signup' : authTab === 'login' ? '/api/auth/login' : '/api/auth/reset';
+  try {
+    const r = await fetch(ep, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password, recoveryCode }) });
+    const j = await r.json();
+    if (!r.ok || !j.ok) { $('#authErr').textContent = j.error || 'Failed'; return; }
+    authToken = j.token; store.set('stb_auth', authToken);
+    sheet('authSheet', false);
+    ensureSocket();
+    if (ws && ws.readyState === 1) send({ t: 'auth', token: authToken });
+    else onAuthOk(j.user);
+    if (j.recoveryCode) {
+      $('#recCodeVal').textContent = j.recoveryCode;
+      sheet('recCodeSheet', true);
+    }
+  } catch { $('#authErr').textContent = 'Connection error'; }
+};
+$('#recCopyBtn').onclick = () => { navigator.clipboard && navigator.clipboard.writeText($('#recCodeVal').textContent).then(() => toast('Recovery code copied')); };
+$('#recDlBtn').onclick = () => {
+  const blob = new Blob(['Stranger Talk BD Recovery Code\nUsername: ' + (authUser ? authUser.uname : '') + '\nCode: ' + $('#recCodeVal').textContent + '\nKeep this safe!\n'], { type: 'text/plain' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'strangertalkbd-recovery.txt'; a.click();
+};
+$('#recDoneBtn').onclick = () => sheet('recCodeSheet', false);
+
+function openFriendsPanel() {
+  ensureSocket();
+  if (authUser) send({ t: 'friends_list' });
+  renderFriendsSheet();
+  sheet('friendsSheet', true);
+}
+$('#homeFriendsBtn').onclick = openFriendsPanel;
+$('#chatFriendsBtn').onclick = openFriendsPanel;
+$('#frAuthBtn').onclick = () => { sheet('friendsSheet', false); openAuthModal('signup'); };
+$('#frLogoutBtn').onclick = async () => {
+  await fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: authToken }) }).catch(() => {});
+  send({ t: 'auth_logout' });
+  onAuthOk(null);
+  toast('Logged out');
+};
+
+let frTab = 'friends';
+function setFrTab(tab) {
+  frTab = tab;
+  $$('#frTabs button').forEach(b => b.classList.toggle('sel', b.dataset.ftab === tab));
+  $('#frTabFriends').hidden = tab !== 'friends';
+  $('#frTabProfile').hidden = tab !== 'profile';
+}
+$$('#frTabs button').forEach(b => b.onclick = () => setFrTab(b.dataset.ftab));
+
+const STATUS_TXT = { free: 'Online', chat: 'In 1-on-1 Chat', movie: 'In Movie Room', adda: 'In আড্ডাবাজি', offline: 'Offline' };
+function renderFriendsSheet() {
+  const invBox = $('#frInvites'), pendBox = $('#frPending'), listBox = $('#frList'), profBox = $('#frProfileInfo');
+  invBox.replaceChildren(); pendBox.replaceChildren(); listBox.replaceChildren(); profBox.replaceChildren();
+  $('#frLogoutBtn').hidden = !authUser;
+  $('#frAuthBtn').hidden = !!authUser;
+  const onlineCount = (friendsData.friends || []).filter(f => f.online).length;
+  $('#frHeader').textContent = authUser ? `Friends · ${onlineCount} online` : 'Friends';
+  $('#frSub').textContent = authUser ? `Username: ${authUser.uname}` : (guestPendingReqs.length ? 'Create an account to accept your pending friend request.' : 'Optional: create a username & password to save friends (no email or phone needed).');
+  if (authUser) {
+    profBox.innerHTML = `<div class="mut" style="font-size:13px;line-height:1.5">Keep your Recovery Code safe — it is the only way to reset a forgotten password.<br>Total friends: <b>${friendsData.friends.length}</b> (${onlineCount} online)</div>`;
+  }
+
+  if (incomingInvites.length) {
+    const h = document.createElement('div'); h.className = 'fr-sec'; h.textContent = 'Incoming Invites'; invBox.appendChild(h);
+    incomingInvites.forEach(inv => {
+      const row = document.createElement('div'); row.className = 'fr-row';
+      row.innerHTML = `<div class="fr-name"><span>${inv.kind === 'movie' ? '🎬' : '💬'}</span><span></span></div><div class="fr-acts"><button class="p">Join</button><button>Ignore</button></div>`;
+      row.querySelector('.fr-name span:last-child').textContent = inv.fromName + (inv.kind === 'movie' ? ' · Movie' : ' · Chat');
+      const [yes, no] = row.querySelectorAll('.fr-acts button');
+      yes.onclick = () => {
+        incomingInvites = incomingInvites.filter(x => !(x.fromUserId === inv.fromUserId && x.kind === inv.kind));
+        paintFriendDots(); sheet('friendsSheet', false);
+        send({ t: 'friend_invite_ans', fromUserId: inv.fromUserId, kind: inv.kind, ok: true });
+      };
+      no.onclick = () => {
+        incomingInvites = incomingInvites.filter(x => !(x.fromUserId === inv.fromUserId && x.kind === inv.kind));
+        paintFriendDots(); renderFriendsSheet();
+        send({ t: 'friend_invite_ans', fromUserId: inv.fromUserId, kind: inv.kind, ok: false });
+      };
+      invBox.appendChild(row);
+    });
+  }
+
+  const allPending = authUser ? (friendsData.incoming || []) : guestPendingReqs.map(x => ({ id: x.fromUserId, uname: x.fromName, isGuest: true }));
+  if (allPending.length) {
+    const h = document.createElement('div'); h.className = 'fr-sec'; h.textContent = 'Friend Requests'; pendBox.appendChild(h);
+    allPending.forEach(p => {
+      const row = document.createElement('div'); row.className = 'fr-row';
+      row.innerHTML = `<div class="fr-name"><span>👋</span><span></span></div><div class="fr-acts"><button class="p">Accept</button><button>Decline</button></div>`;
+      row.querySelector('.fr-name span:last-child').textContent = p.uname;
+      const [acc, dec] = row.querySelectorAll('.fr-acts button');
+      acc.onclick = () => {
+        if (!authUser) {
+          guestPendingReqs = guestPendingReqs.filter(x => x.fromUserId !== p.id);
+          afterAuthAction = { type: 'accept_guest', fromUserId: p.id };
+          sheet('friendsSheet', false);
+          openAuthModal('signup', 'Create a username & password to accept this friend request.');
+          return;
+        }
+        send({ t: 'friend_accept', fromUserId: p.id });
+      };
+      dec.onclick = () => {
+        if (!authUser) { guestPendingReqs = guestPendingReqs.filter(x => x.fromUserId !== p.id); paintFriendDots(); renderFriendsSheet(); return; }
+        send({ t: 'friend_decline', fromUserId: p.id });
+      };
+      pendBox.appendChild(row);
+    });
+  }
+
+  if (authUser) {
+    const h = document.createElement('div'); h.className = 'fr-sec'; h.textContent = 'Your Friends'; listBox.appendChild(h);
+    if (!friendsData.friends.length) {
+      const emp = document.createElement('div'); emp.className = 'mut'; emp.style.fontSize = '13px'; emp.textContent = 'No friends yet. Tap 👋 during a chat to add someone!'; listBox.appendChild(emp);
+    }
+    friendsData.friends.forEach(f => {
+      const st = f.status || (f.online ? 'free' : 'offline');
+      const row = document.createElement('div'); row.className = 'fr-row';
+      row.innerHTML = `<div class="fr-name"><i class="fr-dot${f.online ? ' on' : ''}"></i><div><div></div><small class="mut" style="font-size:11px;font-weight:500"></small></div></div><div class="fr-acts"></div>`;
+      row.querySelector('.fr-name > div > div').textContent = f.uname;
+      row.querySelector('.fr-name > div > small').textContent = STATUS_TXT[st] || 'Offline';
+      const acts = row.querySelector('.fr-acts');
+      if (f.online) {
+        if (f.inSameRoom) {
+          const b = document.createElement('span'); b.className = 'mut'; b.style.fontSize = '11.5px'; b.textContent = 'In room';
+          acts.append(b);
+        } else {
+          const pend = sentInvites.get(f.id);
+          const activeKind = (pend && pend.expiresAt > Date.now()) ? pend.kind : '';
+          const mv = document.createElement('button'); if (activeKind === 'movie') mv.className = 'p'; mv.textContent = '🎬'; mv.title = 'Invite to Movie Room';
+          mv.onclick = () => send({ t: 'friend_invite', toUserId: f.id, kind: 'movie' });
+          const ch = document.createElement('button'); if (activeKind === 'chat') ch.className = 'p'; ch.textContent = '💬'; ch.title = 'Direct Chat';
+          ch.onclick = () => send({ t: 'friend_invite', toUserId: f.id, kind: 'chat' });
+          acts.append(mv, ch);
+        }
+      }
+      const rm = document.createElement('button'); rm.textContent = '✕'; rm.title = 'Remove / Block';
+      rm.onclick = () => send({ t: 'friend_remove', userId: f.id, block: true });
+      acts.appendChild(rm);
+      listBox.appendChild(row);
+    });
+  }
+}
+
 /* ---------- start ---------- */
+if (authToken) {
+  fetch('/api/auth/me', { headers: { 'X-Auth': authToken }, cache: 'no-store' })
+    .then(r => r.json()).then(j => { if (j && j.ok && j.user) onAuthOk(j.user); else onAuthOk(null); }).catch(() => {});
+}
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && ws && ws.readyState > 1) connect();
   if (!document.hidden && inMovie && curVid && player && ytReady && mvExpPlaying) {
@@ -1565,5 +1888,30 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 if (window.visualViewport) visualViewport.addEventListener('resize', () => { if ($('#chat').classList.contains('on')) { const b = $('#msgs'); b.scrollTop = b.scrollHeight; } });
+$('#mvPrivBtn').onclick = () => {
+  if (!inMovie) return;
+  if (!mvPrivate) { wantPrivSheet = true; send({ t: 'mv_private_set', on: true }); }
+  else openPrivSheet();
+};
+$('#privCopyBtn').onclick = () => {
+  const u = $('#privLinkVal').textContent;
+  if (!u) return;
+  if (navigator.clipboard) navigator.clipboard.writeText(u).then(() => {
+    $('#privCopyBtn').textContent = 'Copied ✓';
+    setTimeout(() => { $('#privCopyBtn').textContent = 'Copy Link'; }, 1800);
+  }).catch(() => toast('Copy failed'));
+};
+$('#privUnlockBtn').onclick = () => { send({ t: 'mv_private_set', on: false }); sheet('privRoomSheet', false); toast('Room is now public'); };
+$('#ageModalYes').onclick = () => {
+  $('#ageChk').checked = true; $('#ageChk').dispatchEvent(new Event('change'));
+  sheet('ageModalSheet', false);
+  if (!pendingRoomCode) return;
+  if (ws && ws.readyState === 1) { const c = pendingRoomCode; pendingRoomCode = ''; cleanRoomUrl(); send({ t: 'join_private_room', code: c }); }
+  else connect();
+};
+if (pendingRoomCode) {
+  if ($('#ageChk').checked) connect();
+  else sheet('ageModalSheet', true);
+}
 pollStats(); setInterval(pollStats, 6000);
 })();
