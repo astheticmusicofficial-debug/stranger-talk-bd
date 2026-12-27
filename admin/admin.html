@@ -73,6 +73,21 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:7px 4px;b
     <button class="d" id="btnClearAdda">Clear Adda History</button>
     <button class="s" id="btnToggleSounds">Pause Adda Sounds</button>
   </div>
+  <h2>Account Recovery</h2>
+  <div class="card">
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <input id="recUser" type="text" placeholder="Username" style="flex:1;min-width:140px;margin:0">
+      <input id="recPass" type="text" placeholder="Custom temp password (optional)" style="flex:1;min-width:160px;margin:0">
+      <button id="btnAccReset">Reset Password &amp; Recovery Code</button>
+    </div>
+    <div class="err" id="recErr" style="margin-top:6px"></div>
+    <div id="recOut" style="display:none;margin-top:10px;background:#111b21;padding:10px 12px;border-radius:10px;font-size:13px">
+      <div>User: <b id="recOutUser"></b></div>
+      <div>Temp Password: <b id="recOutPass" style="color:#25d366"></b></div>
+      <div>Recovery Code: <b id="recOutCode" style="color:#25d366"></b></div>
+      <button class="s" id="btnRecCopy" style="margin-top:8px">Copy both</button>
+    </div>
+  </div>
   <h2>Visits and chats</h2>
   <div class="grid">
     <div class="card"><div class="n" id="s_conn_t">-</div><div class="l">Connections today</div></div>

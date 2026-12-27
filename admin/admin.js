@@ -79,5 +79,27 @@
     });
     cfgInit = false; b.disabled = false; refresh();
   };
+  $('#btnAccReset').onclick = async () => {
+    const b = $('#btnAccReset'), err = $('#recErr'), out = $('#recOut');
+    err.textContent = ''; out.style.display = 'none';
+    const username = $('#recUser').value.trim(), tempPassword = $('#recPass').value.trim();
+    if (!username) { err.textContent = 'Enter a username'; return; }
+    b.disabled = true;
+    try {
+      const d = await api('/api/account/reset', { username, tempPassword });
+      if (!d.ok) { err.textContent = d.error || 'Reset failed'; return; }
+      $('#recOutUser').textContent = d.uname;
+      $('#recOutPass').textContent = d.tempPassword;
+      $('#recOutCode').textContent = d.recoveryCode;
+      out.style.display = 'block';
+      $('#recUser').value = ''; $('#recPass').value = '';
+      refresh();
+    } catch { err.textContent = 'Request failed'; }
+    finally { b.disabled = false; }
+  };
+  $('#btnRecCopy').onclick = () => {
+    const txt = `Username: ${$('#recOutUser').textContent}\nTemp Password: ${$('#recOutPass').textContent}\nRecovery Code: ${$('#recOutCode').textContent}`;
+    if (navigator.clipboard) navigator.clipboard.writeText(txt).then(() => { $('#btnRecCopy').textContent = 'Copied ✓'; setTimeout(() => $('#btnRecCopy').textContent = 'Copy both', 2000); });
+  };
   fetch(base + '/api/stats', { headers: hdr, cache: 'no-store' }).then(r => { if (r.ok) showDash(); });
 })();
