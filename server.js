@@ -863,13 +863,6 @@ function pair(a, b) {
     game: { offered: false, offerAt: GAME_UNLOCK_MSGS, g: null, lastG: null, phase: 'idle', asker: null, starter: null },
     movie: { offered: false, declined: false, asker: null, timer: null }
   };
-  info.movie.timer = setTimeout(() => {
-    info.movie.timer = null;
-    if (a.partner === b && a.pair === info && info.kind === 'chat' && !info.movie.offered && info.n >= 4) {
-      info.movie.offered = true;
-      send(a, { t: 'movie_offer' }); send(b, { t: 'movie_offer' });
-    }
-  }, MOVIE_OFFER_MS);
   a.partner = b; b.partner = a; a.pair = info; b.pair = info;
   a.last = null; b.last = null; rollDay(); S.chats++; S.dayChats++;
   send(a, { t: 'matched', kind: 'chat', canFriend: true }); send(b, { t: 'matched', kind: 'chat', canFriend: true });
@@ -1229,11 +1222,12 @@ wss.on('connection', (ws, req) => {
               r.graceTok = null;
               const other = r.members.find(x => x && x.readyState === 1);
               r.members = other ? [other, ws] : [ws];
+              if (r.isPrivate && r.members.length >= 2 && r.privateTimer) { clearTimeout(r.privateTimer); r.privateTimer = null; r.privateExp = 0; }
               ws.movieRoom = r; ws.partner = other || null;
               if (other) other.partner = ws;
               const hostUid = roomHostUid(r);
               const st = r.state.videoId ? { videoId: r.state.videoId, time: currentRoomTime(r), playing: r.state.playing } : null;
-              send(ws, { t: 'matched', kind: 'movie', hostUid, members: r.members.length, hostOnly: !!r.hostOnly, queue: r.queue || [], state: st, canFriend: r.members.length === 2, reconnected: true });
+              send(ws, { t: 'matched', kind: 'movie', hostUid, members: r.members.length, hostOnly: !!r.hostOnly, queue: r.queue || [], state: st, canFriend: r.members.length === 2, reconnected: true, isPrivate: !!r.isPrivate, privateCode: r.privateCode || null, expiresAt: r.privateExp || 0 });
               if (other) send(other, { t: 'mv_reconnected', hostUid, members: r.members.length });
               if (ws.user) notifyFriendsStatus(ws.user.id);
             }
@@ -1258,6 +1252,40 @@ wss.on('connection', (ws, req) => {
             }
           }
           break;
+        case 'create_private_room': {
+          if (isBanned(ws)) return send(ws, { t: 'banned', until: banUntil(ws) });
+          if (now - (ws.lastPrivCreate || 0) < 10000) {
+            return send(ws, { t: 'mv_private_err', code: 'cooldown', msg: 'Please wait a few seconds before creating another room.' });
+          }
+          ws.lastPrivCreate = now;
+          ws.explicitLeave = true; leaveAll(ws, false); ws.explicitLeave = false;
+          ws.mode = 'movie';
+          let code;
+          do { code = crypto.randomBytes(6).toString('base64url').slice(0, 9); } while (privateMovieRooms.has(code));
+          const r = {
+            id: nextMovieRoom++,
+            members: [ws],
+            state: { videoId: null, time: 0, playing: false, updatedAt: Date.now() },
+            pending: null,
+            hostOnly: false,
+            queue: [],
+            graceTok: null,
+            fromChat: false,
+            isPrivate: true,
+            privateCode: code,
+            privateTimer: null,
+            privateExp: 0
+          };
+          movieRooms.set(r.id, r);
+          privateMovieRooms.set(code, r);
+          ws.movieRoom = r; ws.partner = null; ws.pair = null; ws.last = null;
+          armPrivateTimer(r);
+          rollDay(); S.chats++; S.dayChats++; S.movieToday++; S.movieBoot++;
+          send(ws, { t: 'matched', kind: 'movie', hostUid: ws.id, members: 1, hostOnly: false, queue: [], state: null, canFriend: false, isPrivate: true, privateCode: code, expiresAt: r.privateExp });
+          send(ws, { t: 'mv_private', isPrivate: true, code, expiresAt: r.privateExp });
+          if (ws.user) notifyFriendsStatus(ws.user.id);
+          break;
+        }
         case 'mv_private_set': {
           const r = ws.movieRoom; if (!r) return;
           if (m.on) {
@@ -1272,6 +1300,10 @@ wss.on('connection', (ws, req) => {
           } else {
             clearPrivateRoom(r, false);
             for (const x of r.members) if (x && x.readyState === 1) send(x, { t: 'mv_private', isPrivate: false });
+            if (r.members.length === 1 && !r.graceTok && queues.movie.length) {
+              const idx = queues.movie.findIndex(o => compatible(o, r.members[0]));
+              if (idx !== -1) joinMovieRoom(r, queues.movie.splice(idx, 1)[0]);
+            }
           }
           break;
         }
@@ -1281,14 +1313,23 @@ wss.on('connection', (ws, req) => {
           pruneMovieRooms();
           const r = privateMovieRooms.get(code);
           if (!r || !movieRooms.has(r.id) || !r.isPrivate) {
-            return send(ws, { t: 'mv_private_err', msg: 'This private room has expired or closed.' });
+            return send(ws, { t: 'mv_private_err', code: 'expired', msg: 'This private room has expired or closed.' });
           }
-          if (r.members.length >= 2 || r.graceTok) {
-            return send(ws, { t: 'mv_private_err', msg: 'This private room is full (2/2).' });
+          if (r.members.length >= 2) {
+            return send(ws, { t: 'mv_private_err', code: 'full', msg: 'This private room is full (2/2).' });
           }
+          if (r.members.includes(ws)) return;
           ws.explicitLeave = true; leaveAll(ws, false); ws.explicitLeave = false;
           ws.mode = 'movie';
-          if (r.members.length === 1) joinMovieRoom(r, ws);
+          if (r.members.length === 0 && r.graceTok) {
+            r.members = [ws];
+            ws.movieRoom = r; ws.partner = null; ws.pair = null; ws.last = null;
+            const st = r.state.videoId ? { videoId: r.state.videoId, time: currentRoomTime(r), playing: r.state.playing } : null;
+            send(ws, { t: 'matched', kind: 'movie', hostUid: ws.id, members: 1, hostOnly: !!r.hostOnly, queue: r.queue || [], state: st, canFriend: false, isPrivate: true, privateCode: r.privateCode });
+            if (ws.user) notifyFriendsStatus(ws.user.id);
+          } else if (r.members.length === 1) {
+            joinMovieRoom(r, ws);
+          }
           break;
         }
         case 'find':
@@ -1411,7 +1452,7 @@ wss.on('connection', (ws, req) => {
                 send(ws.partner, { t: 'game_offer', g: gs.g });
               }
               const mv = ws.pair.movie;
-              if (mv && !mv.offered && ws.pair.n >= 4 && now - ws.pair.t0 >= MOVIE_OFFER_MS) {
+              if (mv && !mv.offered && ws.pair.n >= GAME_UNLOCK_MSGS) {
                 mv.offered = true;
                 send(ws, { t: 'movie_offer' });
                 send(ws.partner, { t: 'movie_offer' });
@@ -1854,6 +1895,26 @@ wss.on('connection', (ws, req) => {
             leaveMovieRoom(ws, true);
           }
         }, 25000);
+        mvGrace.set(ws.tok, { room: r, timer });
+        scheduleOnline();
+        const n = (connPerIp.get(ws.ip) || 1) - 1; if (n > 0) connPerIp.set(ws.ip, n); else connPerIp.delete(ws.ip);
+        return;
+      } else if (r.isPrivate) {
+        r.graceTok = ws.tok;
+        r.members = [];
+        const timer = setTimeout(() => {
+          mvGrace.delete(ws.tok);
+          if (r.graceTok === ws.tok) {
+            r.graceTok = null;
+            if (r.members.length === 0) {
+              clearMoviePending(r);
+              clearPrivateRoom(r, false);
+              movieRooms.delete(r.id);
+            } else if (r.isPrivate) {
+              armPrivateTimer(r);
+            }
+          }
+        }, 60000);
         mvGrace.set(ws.tok, { room: r, timer });
         scheduleOnline();
         const n = (connPerIp.get(ws.ip) || 1) - 1; if (n > 0) connPerIp.set(ws.ip, n); else connPerIp.delete(ws.ip);
