@@ -3,9 +3,18 @@
   const $ = s => document.querySelector(s);
   const base = location.pathname.replace(/\/+$/, '');
   const hdr = { 'Content-Type': 'application/json', 'X-Admin': '1' };
-  let timer = null, cfgInit = false;
+  let timer = null, cfgInit = false, accPage = 1, accQ = '', accTotalPages = 1, delTarget = null;
   const fmtLeft = ms => { const s = Math.max(0, Math.round(ms / 1000)); return Math.floor(s / 3600) + 'h ' + String(Math.floor(s % 3600 / 60)).padStart(2, '0') + 'm'; };
   const clock = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const fmtDate = t => t ? new Date(t).toLocaleDateString([], { month: 'short', day: 'numeric', year: '2-digit' }) : '-';
+  const fmtAgo = t => {
+    if (!t) return 'Never';
+    const s = Math.max(0, Math.floor((Date.now() - t) / 1000));
+    if (s < 60) return 'Just now';
+    if (s < 3600) return Math.floor(s / 60) + 'm ago';
+    if (s < 86400) return Math.floor(s / 3600) + 'h ago';
+    return Math.floor(s / 86400) + 'd ago';
+  };
   const cell = (tr, text) => { const td = document.createElement('td'); td.textContent = text; tr.appendChild(td); return td; };
 
   async function api(path, body) {
@@ -14,7 +23,31 @@
     return r.json().catch(() => ({}));
   }
   function showLogin() { clearInterval(timer); $('#login').style.display = ''; $('#dash').style.display = 'none'; $('#out').style.display = 'none'; }
-  function showDash() { $('#login').style.display = 'none'; $('#dash').style.display = 'block'; $('#out').style.display = ''; refresh(); clearInterval(timer); timer = setInterval(refresh, 5000); }
+  function showDash() { $('#login').style.display = 'none'; $('#dash').style.display = 'block'; $('#out').style.display = ''; refresh(); loadAccounts(); clearInterval(timer); timer = setInterval(refresh, 5000); }
+
+  async function loadAccounts() {
+    let d; try { d = await api('/api/admin/accounts?q=' + encodeURIComponent(accQ) + '&page=' + accPage + '&limit=50'); } catch { return; }
+    if (!d || !d.ok) return;
+    $('#acc_tot').textContent = d.totalAccounts;
+    $('#acc_today').textContent = d.todayNewAccounts;
+    accPage = d.page || 1; accTotalPages = d.totalPages || 1;
+    $('#accPageTxt').textContent = 'Page ' + accPage + ' / ' + accTotalPages;
+    $('#accPrev').disabled = accPage <= 1;
+    $('#accNext').disabled = accPage >= accTotalPages;
+    const tb = $('#accRows'); tb.textContent = '';
+    (d.rows || []).forEach(u => {
+      const tr = document.createElement('tr');
+      cell(tr, u.uname); cell(tr, fmtDate(u.created_at)); cell(tr, fmtAgo(u.last_seen_at)); cell(tr, String(u.friend_count || 0));
+      const td = document.createElement('td'); const bt = document.createElement('button'); bt.className = 'd'; bt.textContent = 'Delete';
+      bt.onclick = () => {
+        delTarget = u;
+        $('#accDelMsg').textContent = 'Permanently delete "' + u.uname + '" and all their friendships/sessions? They will be logged out immediately.';
+        $('#accDelPop').style.display = 'flex';
+      };
+      td.appendChild(bt); tr.appendChild(td); tb.appendChild(tr);
+    });
+    $('#noAccs').style.display = (d.rows && d.rows.length) ? 'none' : '';
+  }
 
   async function refresh() {
     let d; try { d = await api('/api/stats'); } catch { return; }
@@ -37,6 +70,16 @@
     $('#btnToggleSounds').textContent = d.addaSoundsPaused ? 'Resume Adda Sounds' : 'Pause Adda Sounds';
     $('#s_conn_t').textContent = d.connections.today; $('#s_conn_b').textContent = d.connections.boot;
     $('#s_ch_t').textContent = d.chatsStarted.today; $('#s_ch_b').textContent = d.chatsStarted.boot;
+    if (d.lifetime) {
+      $('#lt_uv').textContent = d.lifetime.unique_visitors;
+      $('#lt_tv').textContent = d.lifetime.today_visitors;
+      $('#lt_ch').textContent = d.lifetime.total_chats;
+      $('#lt_msg').textContent = d.lifetime.total_messages;
+      $('#lt_mv').textContent = d.lifetime.total_movie_rooms;
+      $('#lt_vn').textContent = d.lifetime.total_voice_notes;
+      $('#lt_ad').textContent = d.lifetime.total_adda_msgs;
+      $('#lt_ac').textContent = d.lifetime.total_accounts;
+    }
     $('#s_meta').textContent = 'Reports today: ' + d.reportsToday + ' · Server running for ' + Math.round(d.uptimeMin) + ' min · numbers are in memory and reset when the server restarts';
     const rb = $('#repRows'); rb.textContent = '';
     (d.reportedUsers || []).forEach(r => {
@@ -100,6 +143,18 @@
   $('#btnRecCopy').onclick = () => {
     const txt = `Username: ${$('#recOutUser').textContent}\nTemp Password: ${$('#recOutPass').textContent}\nRecovery Code: ${$('#recOutCode').textContent}`;
     if (navigator.clipboard) navigator.clipboard.writeText(txt).then(() => { $('#btnRecCopy').textContent = 'Copied ✓'; setTimeout(() => $('#btnRecCopy').textContent = 'Copy both', 2000); });
+  };
+  $('#accSearchBtn').onclick = () => { accQ = $('#accSearch').value.trim(); accPage = 1; loadAccounts(); };
+  $('#accSearch').addEventListener('keydown', e => { if (e.key === 'Enter') { accQ = $('#accSearch').value.trim(); accPage = 1; loadAccounts(); } });
+  $('#accPrev').onclick = () => { if (accPage > 1) { accPage--; loadAccounts(); } };
+  $('#accNext').onclick = () => { if (accPage < accTotalPages) { accPage++; loadAccounts(); } };
+  $('#accDelCancel').onclick = () => { delTarget = null; $('#accDelPop').style.display = 'none'; };
+  $('#accDelOk').onclick = async () => {
+    if (!delTarget) return;
+    const b = $('#accDelOk'); b.disabled = true;
+    try { await api('/api/admin/account/delete', { userId: delTarget.id }); } catch {}
+    delTarget = null; b.disabled = false; $('#accDelPop').style.display = 'none';
+    loadAccounts(); refresh();
   };
   fetch(base + '/api/stats', { headers: hdr, cache: 'no-store' }).then(r => { if (r.ok) showDash(); });
 })();
