@@ -18,7 +18,7 @@ if (typeof tok !== 'string' || tok.length < 8) { tok = (window.crypto && crypto.
 const { hasLink, stripLinks, hasPhone, cleanText } = window.STBRules;
 let linkToastAt = 0;
 function linkWarn() { const n = Date.now(); if (n - linkToastAt > 2500) { linkToastAt = n; toast('Links are not allowed here'); } }
-const LIM = { text: 400, textGap: 800, voice1: 30, voiceGroup: 20, voiceGap: 5000, photoPerDay: 1, unlockMs: 30000, unlockMsgs: 5, skipDelay: 2500, domMax: 100, mediaMax: 135000 };
+const LIM = { text: 400, textGap: 800, voice1: 30, voiceGroup: 20, voiceGap: 5000, photoPerDay: 1, unlockMs: 30000, unlockMsgs: 5, skipDelay: 2500, domMax: 100, mediaMax: 135000, voiceMax: Math.round(1.8 * 1024 * 1024) };
 let phoneToastAt = 0;
 function phoneWarn() { const n = Date.now(); if (n - phoneToastAt > 2500) { phoneToastAt = n; toast('Phone numbers are not allowed here'); } }
 const msgs = new Map(); // id -> {el, kind, preview, mine, reacts:{me,them}}
@@ -144,11 +144,11 @@ setInterval(paintOnline, 120);
 /* ---------- socket ---------- */
 let authToken = store.get('stb_auth', ''), authUser = null, canFriend = false;
 let friendsData = { friends: [], incoming: [], outgoing: [] }, guestPendingReqs = [], incomingInvites = [], afterAuthAction = null;
-let wantPrivateCreate = false;
+let wantPrivateCreate = false, friendsServerNow = 0, friendsFetchedAt = 0, friendsLastSeenIv = null;
 const sentInvites = new Map();
 function setSentInvite(toUserId, kind, expiresAt) {
   const id = +toUserId; const old = sentInvites.get(id); if (old && old.timer) clearTimeout(old.timer);
-  const exp = expiresAt || (Date.now() + 120000);
+  const exp = expiresAt || (Date.now() + 30000);
   const timer = setTimeout(() => { sentInvites.delete(id); renderFriendsSheet(); }, Math.max(1000, exp - Date.now()));
   sentInvites.set(id, { kind, expiresAt: exp, timer });
   renderFriendsSheet();
@@ -281,7 +281,7 @@ function handle(m) {
     case 'react': setReact(m.id, inGroup ? String(m.uid) : 'them', m.emoji); break;
     case 'partner_left': if (!DEMO) { sndLeft(); partnerGone('Stranger left the chat.', true); } break;
     case 'auth_ok': onAuthOk(m.user); break;
-    case 'friends_list': friendsData = { friends: m.friends || [], incoming: m.incoming || [], outgoing: m.outgoing || [] }; paintFriendDots(); renderFriendsSheet(); break;
+    case 'friends_list': friendsServerNow = m.serverNow || Date.now(); friendsFetchedAt = Date.now(); friendsData = { friends: m.friends || [], incoming: m.incoming || [], outgoing: m.outgoing || [] }; paintFriendDots(); renderFriendsSheet(); break;
     case 'friend_req_in': onFriendReqIn(m); break;
     case 'friend_ok': onFriendReqOk(m); break;
     case 'friend_err': toast(m.msg || 'Could not send request'); break;
@@ -289,6 +289,10 @@ function handle(m) {
     case 'friend_invite': onFriendInviteIn(m); break;
     case 'friend_invite_sent': toast(m.kind === 'movie' ? '🎬 Movie Room invite sent' : '💬 Chat invite sent'); if (m.toUserId) setSentInvite(m.toUserId, m.kind, m.expiresAt); break;
     case 'friend_invite_no': toast((m.fromName || 'Friend') + ' is busy right now'); if (m.fromUserId) clearSentInvite(m.fromUserId); break;
+    case 'friend_invite_cancelled':
+      incomingInvites = incomingInvites.filter(x => x.fromUserId !== m.fromId);
+      paintFriendDots(); renderFriendsSheet();
+      break;
     case 'friend_invite_clear': if (m.toUserId) clearSentInvite(m.toUserId); break;
     case 'friend_chat_state': onFriendChatState(!!m.isFriend); break;
   }
@@ -860,12 +864,21 @@ async function startRec() {
   if (wait > 0) return toast(`Wait ${Math.ceil(wait / 1000)}s before the next voice note`);
   if (inGroup && Date.now() - groupJoinedAt < 30000) return toast(`Voice unlocks in ${Math.ceil((30000 - (Date.now() - groupJoinedAt)) / 1000)}s. This stops drive-by trolls.`);
   if (!navigator.mediaDevices || !window.MediaRecorder) return toast('Voice messages are not supported in this browser');
-  try { recStream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-  catch { return toast('Please allow microphone access to send voice messages'); }
+  try {
+    recStream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: { ideal: 1 }, sampleRate: { ideal: 16000 }, echoCancellation: true, noiseSuppression: true }
+    });
+  } catch {
+    try { recStream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch { return toast('Please allow microphone access to send voice messages'); }
+  }
   const types = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
   const mt = types.find(t => MediaRecorder.isTypeSupported(t));
-  try { rec = new MediaRecorder(recStream, Object.assign(mt ? { mimeType: mt } : {}, { audioBitsPerSecond: 20000 })); }
-  catch { recStream.getTracks().forEach(t => t.stop()); return toast('Could not start recording'); }
+  try { rec = new MediaRecorder(recStream, Object.assign(mt ? { mimeType: mt } : {}, { audioBitsPerSecond: 24000 })); }
+  catch {
+    try { rec = new MediaRecorder(recStream); }
+    catch { recStream.getTracks().forEach(t => t.stop()); return toast('Could not start recording'); }
+  }
   chunks = []; recCancelled = false; recPaused = false; pausedTotal = 0; samples = []; an = null;
   rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
   rec.onstop = () => {
@@ -873,9 +886,14 @@ async function startRec() {
     clearInterval(sampTimer); if (actx) { try { actx.close(); } catch {} }
     const wave = makeWave(samples), dur = recDur;
     if (recCancelled || dur < .6 || !chunks.length) return;
-    const rawBlob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
+    const blobType = rec.mimeType || (chunks[0] && chunks[0].type) || 'audio/mp4';
+    const rawBlob = new Blob(chunks, { type: blobType });
     const fr = new FileReader();
-    fr.onload = () => { if (fr.result.length > LIM.mediaMax) return toast('That voice note is too big. Please record a shorter one.'); lastVoiceAt = Date.now(); deliver('voice', fr.result, dur, wave); };
+    fr.onload = () => {
+      if (fr.result.length > LIM.voiceMax) return toast('Voice note too large — try keeping it under 30s');
+      lastVoiceAt = Date.now();
+      deliver('voice', fr.result, dur, wave);
+    };
     fr.readAsDataURL(rawBlob);
   };
   try { // listen to the mic level: used for the live waveform and the shape of the sent message
@@ -892,7 +910,7 @@ async function startRec() {
   rec.start(); recStart = Date.now();
   send({ t: 'typing', on: true, kind: 'voice' }); clearInterval(recPing); recPing = setInterval(() => send({ t: 'typing', on: true, kind: 'voice' }), 2500);
   $('#recTm').textContent = '0:00'; setPauseUI(false); showRecPanel(true);
-  const maxS = inGroup ? LIM.voiceGroup : LIM.voice1;
+  const maxS = Math.min(45, inGroup ? LIM.voiceGroup : LIM.voice1);
   recTimer = setInterval(() => { const s = elapsed(); $('#recTm').textContent = fmt(s); if (s >= maxS) { toast('Time limit reached: ' + maxS + ' seconds'); stopRec(false); } }, 200);
 }
 function stopRec(cancel) {
@@ -1903,9 +1921,14 @@ function onFriendReqOk(m) {
   if ($('#addFriendLastBtn')) $('#addFriendLastBtn').disabled = true;
 }
 function onFriendInviteIn(m) {
-  if (!incomingInvites.some(x => x.fromUserId === m.fromUserId && x.kind === m.kind)) {
-    incomingInvites.push({ fromUserId: m.fromUserId, fromName: m.fromName, kind: m.kind });
-  }
+  const exp = m.expiresAt || (Date.now() + 30000);
+  incomingInvites = incomingInvites.filter(x => !(x.fromUserId === m.fromUserId && x.kind === m.kind));
+  incomingInvites.push({ fromUserId: m.fromUserId, fromName: m.fromName, kind: m.kind, expiresAt: exp });
+  setTimeout(() => {
+    const before = incomingInvites.length;
+    incomingInvites = incomingInvites.filter(x => !(x.fromUserId === m.fromUserId && x.kind === m.kind && x.expiresAt === exp));
+    if (incomingInvites.length !== before) { paintFriendDots(); renderFriendsSheet(); }
+  }, Math.max(1000, exp - Date.now()));
   paintFriendDots();
   renderFriendsSheet();
 }
@@ -1969,6 +1992,11 @@ function openFriendsPanel() {
   if (authUser) send({ t: 'friends_list' });
   renderFriendsSheet();
   sheet('friendsSheet', true);
+  clearInterval(friendsLastSeenIv);
+  friendsLastSeenIv = setInterval(() => {
+    if (!$('#friendsSheet').classList.contains('on')) { clearInterval(friendsLastSeenIv); friendsLastSeenIv = null; return; }
+    renderFriendsSheet();
+  }, 30000);
 }
 $('#homeFriendsBtn').onclick = openFriendsPanel;
 $('#chatFriendsBtn').onclick = openFriendsPanel;
@@ -2033,6 +2061,15 @@ function setFrTab(tab) {
 $$('#frTabs button').forEach(b => b.onclick = () => setFrTab(b.dataset.ftab));
 
 const STATUS_TXT = { free: 'Online', chat: 'In 1-on-1 Chat', movie: 'In Movie Room', adda: 'In আড্ডাবাজি', offline: 'Offline' };
+function formatLastSeen(lastSeenAt) {
+  if (!lastSeenAt) return 'Offline';
+  const estNow = (friendsServerNow || Date.now()) + (Date.now() - (friendsFetchedAt || Date.now()));
+  const diffSec = Math.max(0, Math.floor((estNow - lastSeenAt) / 1000));
+  if (diffSec < 60) return 'Last seen just now';
+  if (diffSec < 3600) return `Last seen ${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `Last seen ${Math.floor(diffSec / 3600)}h ago`;
+  return `Last seen ${Math.floor(diffSec / 86400)}d ago`;
+}
 function renderFriendsSheet() {
   const invBox = $('#frInvites'), pendBox = $('#frPending'), listBox = $('#frList'), profBox = $('#frProfileInfo');
   invBox.replaceChildren(); pendBox.replaceChildren(); listBox.replaceChildren(); profBox.replaceChildren();
@@ -2103,7 +2140,7 @@ function renderFriendsSheet() {
       const row = document.createElement('div'); row.className = 'fr-row';
       row.innerHTML = `<div class="fr-name"><i class="fr-dot${f.online ? ' on' : ''}"></i><div><div></div><small class="mut" style="font-size:11px;font-weight:500"></small></div></div><div class="fr-acts"></div>`;
       row.querySelector('.fr-name > div > div').textContent = f.uname;
-      row.querySelector('.fr-name > div > small').textContent = STATUS_TXT[st] || 'Offline';
+      row.querySelector('.fr-name > div > small').textContent = f.online ? (STATUS_TXT[st] || 'Online') : formatLastSeen(f.last_seen_at);
       const acts = row.querySelector('.fr-acts');
       if (f.online) {
         if (f.inSameRoom) {
