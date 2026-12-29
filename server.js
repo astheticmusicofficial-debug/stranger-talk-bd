@@ -31,7 +31,8 @@ const ADDA_TEXT_GAP_MS = 1400;      // minimum 1.4s gap between text messages in
 const VOICE_GAP_MS = 5000;          // 5 second wait between voice notes
 const VOICE_MAX_S = 30;             // 1-to-1 voice note
 const VOICE_MAX_GROUP_S = 20;       // Adda voice note
-const MEDIA_MAX_CHARS = 135000;     // ~100 KB file after base64
+const MEDIA_MAX_CHARS = 135000;     // ~100 KB photo file after base64
+const VOICE_MAX_CHARS = Math.round(1.8 * 1024 * 1024); // ~1.35 MB raw / ~1.8 MB base64 for iOS AAC voice notes
 const PHOTO_PER_DAY = 1;            // 1 photo per 24 hours (1-to-1 only)
 const PHOTO_IP_CAP = 30;            // safety cap per IP (mobile data shares IPs, so this is generous)
 const PHOTO_UNLOCK_MS = 30000;      // photo unlocks after 30 seconds ...
@@ -263,6 +264,33 @@ function logEvent(kind, reason, id) { banLog.push({ at: Date.now(), kind, reason
 const onlineUsers = new Map();    // userId -> Set<ws> (lightweight live presence in RAM)
 const authHits = new Map();       // ip -> { n, t0 } rate limit for signup/login
 const pendingInvites = new Map(); // "fromId:toId" -> { kind, expiresAt }
+const lastSeenMap = new Map();    // userId -> last_seen_at ms
+const lastSeenDbWrite = new Map(); // userId -> last DB write ms
+const VISITOR_SALT = crypto.createHash('sha256').update(String(process.env.ADMIN_PASSWORD || 'stb_visitor_salt')).digest('hex').slice(0, 16);
+const hashIp = (ip) => crypto.createHash('sha256').update(VISITOR_SALT + ':' + String(ip || '')).digest('hex').slice(0, 32);
+let todayVisitorDay = bdDay();
+const todayVisitors = new Set();
+let deltas = { chats: 0, msgs: 0, movies: 0, voices: 0, addaMsgs: 0 };
+async function flushDeltas() {
+  const d = deltas;
+  if (!d.chats && !d.msgs && !d.movies && !d.voices && !d.addaMsgs) return;
+  deltas = { chats: 0, msgs: 0, movies: 0, voices: 0, addaMsgs: 0 };
+  try { await db.flushLifetimeDeltas(d); }
+  catch (e) {
+    deltas.chats += d.chats; deltas.msgs += d.msgs; deltas.movies += d.movies;
+    deltas.voices += d.voices; deltas.addaMsgs += d.addaMsgs;
+    console.error('flushLifetimeDeltas error:', e && e.message);
+  }
+}
+setInterval(() => {
+  flushDeltas();
+  const d = bdDay();
+  if (d !== todayVisitorDay) {
+    todayVisitorDay = d; todayVisitors.clear();
+    const cut = new Date(Date.now() + 6 * 3600 * 1000 - 7 * 86400 * 1000).toISOString().slice(0, 10);
+    db.pruneDailyVisitors(cut).catch(() => {});
+  }
+}, 60000);
 const unfriendCooldowns = new Map(); // "minId:maxId" -> untilTs
 const pairKeyId = (a, b) => Math.min(a, b) + ':' + Math.max(a, b);
 function notifyActivePairFriendState(u1Id, u2Id, isFriend) {
@@ -424,6 +452,14 @@ function setSocketUser(ws, user) {
   if (prevId) {
     const set = onlineUsers.get(prevId);
     if (set) { set.delete(ws); if (!set.size) onlineUsers.delete(prevId); }
+    if (!onlineUsers.has(prevId) && (!user || prevId !== user.id)) {
+      const now = Date.now();
+      lastSeenMap.set(prevId, now);
+      if (now - (lastSeenDbWrite.get(prevId) || 0) >= 30000) {
+        lastSeenDbWrite.set(prevId, now);
+        db.updateLastSeen(prevId, now).catch(() => {});
+      }
+    }
   }
   ws.user = user || null;
   if (user && user.id) {
@@ -432,6 +468,18 @@ function setSocketUser(ws, user) {
     set.add(ws);
   }
   if (prevId && (!user || prevId !== user.id)) notifyFriendsStatus(prevId);
+}
+function cancelOutgoingInvites(userId) {
+  if (!userId) return;
+  const prefix = userId + ':';
+  for (const k of [...pendingInvites.keys()]) {
+    if (k.startsWith(prefix)) {
+      const toId = +k.slice(prefix.length);
+      pendingInvites.delete(k);
+      sendToUser(toId, { t: 'friend_invite_cancelled', fromId: userId });
+      sendToUser(userId, { t: 'friend_invite_clear', toUserId: toId });
+    }
+  }
 }
 function sendToUser(userId, obj) {
   const set = onlineUsers.get(userId);
@@ -456,11 +504,17 @@ async function pushFriendsList(userId) {
   if (!userId) return;
   try {
     const data = await db.listFriends(userId);
+    const serverNow = Date.now();
     data.friends = data.friends.map(f => {
       const status = userStatus(f.id);
-      return { id: f.id, uname: f.uname, online: status !== 'offline', status, inSameRoom: areInSameRoom(userId, f.id) };
+      const online = status !== 'offline';
+      return {
+        id: f.id, uname: f.uname, online, status,
+        inSameRoom: areInSameRoom(userId, f.id),
+        last_seen_at: online ? null : (lastSeenMap.get(f.id) || f.last_seen_at || null)
+      };
     });
-    sendToUser(userId, { t: 'friends_list', friends: data.friends, incoming: data.incoming, outgoing: data.outgoing });
+    sendToUser(userId, { t: 'friends_list', serverNow, friends: data.friends, incoming: data.incoming, outgoing: data.outgoing });
   } catch (e) { console.error('friends_list error:', e && e.message); }
 }
 function notifyFriendsStatus(userId) {
@@ -656,7 +710,68 @@ function handleAdmin(req, res, origin, url) {
   }
   if (sub === '/api/stats' && req.method === 'GET') {
     if (!ajax || !adminAuthed(req)) { adminJson(res, origin, 401, { ok: false }); return true; }
-    adminJson(res, origin, 200, adminStats()); return true;
+    const st = adminStats();
+    db.getLifetimeStats(bdDay()).then(lt => {
+      st.lifetime = {
+        unique_visitors: (lt.unique_visitors || 0),
+        today_visitors: (lt.today_visitors || 0),
+        total_chats: (lt.total_chats || 0) + deltas.chats,
+        total_messages: (lt.total_messages || 0) + deltas.msgs,
+        total_movie_rooms: (lt.total_movie_rooms || 0) + deltas.movies,
+        total_voice_notes: (lt.total_voice_notes || 0) + deltas.voices,
+        total_adda_msgs: (lt.total_adda_msgs || 0) + deltas.addaMsgs,
+        total_accounts: (lt.total_accounts || 0)
+      };
+      adminJson(res, origin, 200, st);
+    }).catch(() => adminJson(res, origin, 200, st));
+    return true;
+  }
+  if (sub === '/api/admin/accounts' && req.method === 'GET') {
+    if (!ajax || !adminAuthed(req)) { adminJson(res, origin, 401, { ok: false }); return true; }
+    const uObj = new URL(req.url || '/', 'http://localhost');
+    const q = uObj.searchParams.get('q') || '';
+    const page = +(uObj.searchParams.get('page') || 1);
+    const limit = +(uObj.searchParams.get('limit') || 50);
+    const todayStartMs = Date.now() - ((Date.now() + 6 * 3600 * 1000) % DAY_MS);
+    db.listAccounts(q, page, limit, todayStartMs).then(data => {
+      adminJson(res, origin, 200, Object.assign({ ok: true }, data));
+    }).catch(e => {
+      console.error('admin accounts error:', e && e.message);
+      adminJson(res, origin, 500, { ok: false, error: 'Failed to load accounts' });
+    });
+    return true;
+  }
+  if (isPost && sub === '/api/admin/account/delete') {
+    if (!ajax || !adminAuthed(req)) { adminJson(res, origin, 401, { ok: false }); return true; }
+    let body = ''; req.on('data', d => { body += d; if (body.length > 1000) req.destroy(); });
+    req.on('end', async () => {
+      let j = {}; try { j = JSON.parse(body) || {}; } catch {}
+      try {
+        const r = await db.adminDeleteAccount({ userId: j.userId, uname: j.uname });
+        if (!r.ok) return adminJson(res, origin, 404, { ok: false, error: r.error || 'User not found' });
+        for (const k of [...pendingInvites.keys()]) {
+          if (k.startsWith(r.userId + ':') || k.endsWith(':' + r.userId)) pendingInvites.delete(k);
+        }
+        const live = onlineUsers.get(r.userId);
+        if (live) {
+          for (const c of [...live]) {
+            c.explicitLeave = true; leaveAll(c, false); c.explicitLeave = false;
+            setSocketUser(c, null);
+            send(c, { t: 'auth_ok', user: null });
+            send(c, { t: 'account_deleted' });
+          }
+        }
+        for (const fid of (r.friendIds || [])) {
+          if (onlineUsers.has(fid)) { pushFriendsList(fid); notifyFriendsStatus(fid); }
+        }
+        logEvent('account', 'admin deleted account', r.uname);
+        adminJson(res, origin, 200, { ok: true, uname: r.uname });
+      } catch (e) {
+        console.error('admin delete error:', e && e.message);
+        adminJson(res, origin, 500, { ok: false, error: 'Delete failed' });
+      }
+    });
+    return true;
   }
   if (isPost && sub === '/api/unban') {
     if (!ajax || !adminAuthed(req)) { adminJson(res, origin, 401, { ok: false }); return true; }
@@ -751,7 +866,7 @@ function handleAdmin(req, res, origin, url) {
 
 const wss = new WebSocketServer({
   server,
-  maxPayload: 150 * 1024,         // 150 KB: photos (<=100 KB) and voice notes fit, nothing bigger gets in
+  maxPayload: Math.round(2.5 * 1024 * 1024), // 2.5 MB: fits 1.8 MB base64 iOS voice notes without 1009 disconnect
   perMessageDeflate: false,
   verifyClient: (info, cb) => {
     const req = info.req, now = Date.now(), ip = clientIp(req);
@@ -887,7 +1002,9 @@ function createMovieRoom(a, b, fromChat = false) {
   a.partner = b; b.partner = a;
   a.pair = null; b.pair = null;
   a.last = null; b.last = null;
-  rollDay(); S.chats++; S.dayChats++; S.movieToday++; S.movieBoot++;
+  rollDay(); S.chats++; S.dayChats++; S.movieToday++; S.movieBoot++; deltas.movies++;
+  if (a.user) cancelOutgoingInvites(a.user.id);
+  if (b.user) cancelOutgoingInvites(b.user.id);
   const hostUid = roomHostUid(r);
   if (fromChat) {
     send(a, { t: 'to_movie', hostUid, members: 2, hostOnly: false, queue: [] });
@@ -916,6 +1033,8 @@ function joinMovieRoom(r, c) {
   c.pair = null; if (existing) existing.pair = null;
   c.last = null; if (existing) existing.last = null;
   rollDay(); S.chats++; S.dayChats++; S.movieToday++; S.movieBoot++;
+  if (existing) { deltas.movies++; if (existing.user) cancelOutgoingInvites(existing.user.id); }
+  if (c.user && existing) cancelOutgoingInvites(c.user.id);
   const hostUid = roomHostUid(r);
   if (r.state.videoId) {
     r.state.time = currentRoomTime(r);
@@ -950,7 +1069,9 @@ function pair(a, b) {
     movie: { offered: false, declined: false, asker: null, timer: null }
   };
   a.partner = b; b.partner = a; a.pair = info; b.pair = info;
-  a.last = null; b.last = null; rollDay(); S.chats++; S.dayChats++;
+  a.last = null; b.last = null; rollDay(); S.chats++; S.dayChats++; deltas.chats++;
+  if (a.user) cancelOutgoingInvites(a.user.id);
+  if (b.user) cancelOutgoingInvites(b.user.id);
   send(a, { t: 'matched', kind: 'chat', canFriend: true }); send(b, { t: 'matched', kind: 'chat', canFriend: true });
   if (a.user && b.user) {
     db.areFriends(a.user.id, b.user.id).then(ok => {
@@ -1308,6 +1429,16 @@ wss.on('connection', (ws, req) => {
           if (typeof m.tok === 'string' && /^[\w-]{8,64}$/.test(m.tok)) ws.tok = m.tok;
           send(ws, { t: 'hello', uid: ws.id });
           if (isBanned(ws)) { send(ws, { t: 'banned', until: banUntil(ws) }); break; }
+          if (!ws.visitorCounted) {
+            ws.visitorCounted = true;
+            const d = bdDay();
+            if (d !== todayVisitorDay) { todayVisitorDay = d; todayVisitors.clear(); }
+            const ih = hashIp(ws.ip);
+            if (!todayVisitors.has(ih)) {
+              todayVisitors.add(ih);
+              db.recordVisitor(d, ih, now).catch(e => console.error('recordVisitor:', e && e.message));
+            }
+          }
           let reattached = false;
           if (mvGrace.has(ws.tok)) {
             const g = mvGrace.get(ws.tok);
@@ -1580,12 +1711,16 @@ wss.on('connection', (ws, req) => {
             photoLog.get(ws.tok).push(now); ipPhotoLog.get(ws.ip).push(now);
           } else if (kind === 'voice') {
             dur = Math.max(0, +m.dur || 0);
-            if (!/^data:audio\/[a-z0-9.+-]+(;[a-z0-9=.+-]+)*;base64,/i.test(body) || body.length > MEDIA_MAX_CHARS) return deny('size');
+            if (!/^data:audio\/(mp4|aac|x-m4a|m4a|webm|ogg)(;[a-z0-9=.+-]+)*;base64,/i.test(body) || body.length > VOICE_MAX_CHARS) return deny('size');
             if (dur > (inRoom ? VOICE_MAX_GROUP_S : VOICE_MAX_S) + 1) return deny('long');
             if (inRoom && now - ws.joinedAt < VOICE_LOCK_MS) return deny('vlocked');
             if (now - ws.lastVoice < VOICE_GAP_MS) return deny('cooldown');
             ws.lastVoice = now;
           } else return;
+
+          deltas.msgs++;
+          if (kind === 'voice') deltas.voices++;
+          if (inRoom) deltas.addaMsgs++;
 
           let rep = null;
           if (m.reply && typeof m.reply === 'object' && typeof m.reply.id === 'string' && typeof m.reply.preview === 'string') {
@@ -1912,12 +2047,64 @@ wss.on('connection', (ws, req) => {
           break;
         }
         case 'friend_req': {
-          if (!ws.user) return send(ws, { t: 'friend_err', msg: 'Please create an account or log in first' });
+          if (!ws.user) return send(ws, { t: 'friend_err', msg: 'Log in to add friends' });
           ws.friendHits = ws.friendHits.filter(t => now - t < 60000);
           if (ws.friendHits.length >= 10 || (ws.friendHits.length && now - ws.friendHits[ws.friendHits.length - 1] < 4000)) {
             return send(ws, { t: 'friend_err', msg: 'Please wait a moment before sending another request' });
           }
           ws.friendHits.push(now);
+
+          const ERR_MSG = {
+            self: "You can't add yourself",
+            already_friends: 'You are already friends',
+            already_sent: 'Friend request already sent',
+            cooldown: 'Please wait 30 seconds before sending again',
+            friend_limit: 'Your friend list is full',
+            receiver_limit: "This user's friend list is full",
+            blocked: 'Request could not be sent'
+          };
+          const handleReqTarget = (targetUserId, targetWs) => {
+            if (targetUserId) {
+              if (targetUserId === ws.user.id) return send(ws, { t: 'friend_err', msg: ERR_MSG.self });
+              const cdUntil = unfriendCooldowns.get(pairKeyId(ws.user.id, targetUserId)) || 0;
+              if (cdUntil > now) return send(ws, { t: 'friend_err', msg: ERR_MSG.cooldown });
+              db.sendFriendRequest(ws.user.id, targetUserId).then(res => {
+                if (!res || !res.ok) return send(ws, { t: 'friend_err', msg: ERR_MSG[res && res.code] || 'Request could not be sent' });
+                if (res.autoAccepted || res.status === 'accepted') {
+                  send(ws, { t: 'friend_ok', status: 'accepted' });
+                  pushFriendsList(ws.user.id);
+                  pushFriendsList(targetUserId);
+                  sendToUser(targetUserId, { t: 'friend_accepted', fromName: ws.user.uname });
+                  notifyActivePairFriendState(ws.user.id, targetUserId, true);
+                  return;
+                }
+                send(ws, { t: 'friend_ok', status: 'sent' });
+                pushFriendsList(ws.user.id);
+                pushFriendsList(targetUserId);
+                sendToUser(targetUserId, { t: 'friend_req_in', fromUserId: ws.user.id, fromName: ws.user.uname, isGuest: false });
+              }).catch(e => {
+                console.error('friend_req db error:', e && e.message);
+                send(ws, { t: 'friend_err', msg: 'Request could not be sent' });
+              });
+            } else if (targetWs && !targetWs.bot) {
+              targetWs.guestPendingFrom.set(ws.user.id, { userId: ws.user.id, uname: ws.user.uname, at: now });
+              send(targetWs, { t: 'friend_req_in', fromUserId: ws.user.id, fromName: ws.user.uname, isGuest: true });
+              send(ws, { t: 'friend_ok', status: 'sent_guest' });
+            } else {
+              send(ws, { t: 'friend_err', msg: "This user doesn't have an account" });
+            }
+          };
+
+          if (typeof m.username === 'string' && m.username.trim()) {
+            db.findUserByName(m.username).then(u => {
+              if (!u) return send(ws, { t: 'friend_err', msg: 'User not found' });
+              handleReqTarget(u.id, null);
+            }).catch(e => {
+              console.error('friend_req findUser error:', e && e.message);
+              send(ws, { t: 'friend_err', msg: 'Request could not be sent' });
+            });
+            break;
+          }
 
           let targetWs = null, targetUserId = null;
           if (m.target === 'last') {
@@ -1934,37 +2121,7 @@ wss.on('connection', (ws, req) => {
             if (targetWs.user) targetUserId = targetWs.user.id;
           }
           if (targetWs && targetWs.user) targetUserId = targetWs.user.id;
-
-          if (targetUserId) {
-            if (targetUserId === ws.user.id) return send(ws, { t: 'friend_err', msg: 'You cannot add yourself' });
-            const cdUntil = unfriendCooldowns.get(pairKeyId(ws.user.id, targetUserId)) || 0;
-            if (cdUntil > now) return send(ws, { t: 'friend_err', msg: 'Please wait a moment before sending again' });
-            db.sendFriendRequest(ws.user.id, targetUserId).then(res => {
-              if (res === 'self' || res === 'invalid') return send(ws, { t: 'friend_err', msg: 'You cannot add yourself' });
-              if (res === 'blocked') return send(ws, { t: 'friend_err', msg: 'Request could not be sent' });
-              if (res === 'already_friends') return send(ws, { t: 'friend_err', msg: 'Already friends' });
-              if (res === 'already_pending') return send(ws, { t: 'friend_err', msg: 'Request already pending' });
-              if (res === 'accepted') {
-                send(ws, { t: 'friend_ok', status: 'accepted' });
-                pushFriendsList(ws.user.id);
-                pushFriendsList(targetUserId);
-                sendToUser(targetUserId, { t: 'friend_accepted', fromName: ws.user.uname });
-                notifyActivePairFriendState(ws.user.id, targetUserId, true);
-                return;
-              }
-              send(ws, { t: 'friend_ok', status: 'sent' });
-              pushFriendsList(ws.user.id);
-              pushFriendsList(targetUserId);
-              sendToUser(targetUserId, { t: 'friend_req_in', fromUserId: ws.user.id, fromName: ws.user.uname, isGuest: false });
-            }).catch(() => send(ws, { t: 'friend_err', msg: 'Request could not be sent' }));
-          } else if (targetWs && !targetWs.bot) {
-            // Target is currently a Guest (Scenario A): hold pending on their socket
-            targetWs.guestPendingFrom.set(ws.user.id, { userId: ws.user.id, uname: ws.user.uname, at: now });
-            send(targetWs, { t: 'friend_req_in', fromUserId: ws.user.id, fromName: ws.user.uname, isGuest: true });
-            send(ws, { t: 'friend_ok', status: 'sent_guest' });
-          } else {
-            send(ws, { t: 'friend_err', msg: ws.last ? 'Partner is not logged in' : 'Request could not be sent' });
-          }
+          handleReqTarget(targetUserId, targetWs);
           break;
         }
         case 'friend_accept': {
@@ -2012,9 +2169,9 @@ wss.on('connection', (ws, req) => {
           ws.inviteCds.set(toId, now);
           db.listFriends(ws.user.id).then(data => {
             if (!data.friends.some(f => f.id === toId)) return;
-            const expiresAt = Date.now() + 120000;
+            const expiresAt = Date.now() + 30000;
             pendingInvites.set(ws.user.id + ':' + toId, { kind, expiresAt });
-            const sent = sendToUser(toId, { t: 'friend_invite', fromUserId: ws.user.id, fromName: ws.user.uname, kind });
+            const sent = sendToUser(toId, { t: 'friend_invite', fromUserId: ws.user.id, fromName: ws.user.uname, kind, expiresAt });
             if (!sent) { pendingInvites.delete(ws.user.id + ':' + toId); send(ws, { t: 'friend_err', msg: 'Friend is offline' }); }
             else send(ws, { t: 'friend_invite_sent', kind, toUserId: toId, expiresAt });
           }).catch(() => {});
@@ -2036,15 +2193,25 @@ wss.on('connection', (ws, req) => {
           }
           pendingInvites.delete(revKey); // clear simultaneous mutual invite if any
           db.listFriends(ws.user.id).then(data => {
-            if (!data.friends.some(f => f.id === fromId)) return;
+            const fr = data.friends.find(f => f.id === fromId);
+            if (!fr) return;
             const set = onlineUsers.get(fromId);
-            let inviter = null;
+            let inviter = null, hasBusySocket = false;
             if (set) {
-              // Prefer an idle socket, otherwise any open socket of inviter (leaves old room cleanly)
-              for (const c of set) if (c.readyState === 1 && !c.partner && !c.movieRoom && !c.room) { inviter = c; break; }
-              if (!inviter) for (const c of set) if (c.readyState === 1) { inviter = c; break; }
+              for (const c of set) {
+                if (c.readyState !== 1) continue;
+                const isAloneMovie = c.movieRoom && c.movieRoom.members.length <= 1 && !c.movieRoom.graceTok;
+                if (!c.partner && !c.movieRoom && !c.room) { inviter = c; break; }
+                if (isAloneMovie) { inviter = c; break; }
+                hasBusySocket = true;
+              }
             }
-            if (!inviter) return send(ws, { t: 'friend_err', msg: 'Friend is offline now' });
+            if (!inviter) {
+              sendToUser(fromId, { t: 'friend_invite_clear', toUserId: ws.user.id });
+              return send(ws, { t: 'friend_err', msg: hasBusySocket ? `${fr.uname} is already in another room` : 'Friend is offline now' });
+            }
+            cancelOutgoingInvites(ws.user.id);
+            cancelOutgoingInvites(fromId);
             ws.explicitLeave = true; inviter.explicitLeave = true;
             leaveAll(ws, false); leaveAll(inviter, false); // intentional=false: no Adda cooldown when moving via invite
             ws.explicitLeave = false; inviter.explicitLeave = false;
@@ -2185,7 +2352,15 @@ setInterval(() => { // the 10-second batch: the only broadcast when 200 or more 
 
 process.on('uncaughtException', (e) => console.error('uncaughtException:', e && e.message));
 process.on('unhandledRejection', (e) => console.error('unhandledRejection:', e && e.message));
-process.on('SIGTERM', () => { wss.clients.forEach(c => c.close(1001)); server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 3000).unref(); });
+const gracefulShutdown = () => {
+  flushDeltas().finally(() => {
+    wss.clients.forEach(c => c.close(1001));
+    server.close(() => process.exit(0));
+  });
+  setTimeout(() => process.exit(0), 3000).unref();
+};
+process.on('SIGTERM', gracefulShutdown);
+process.on('SIGINT', gracefulShutdown);
 
 db.init().then(() => {
   server.listen(PORT, '0.0.0.0', () => console.log('Stranger Talk BD running on http://localhost:' + PORT));
