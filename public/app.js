@@ -9,6 +9,8 @@ const store = { get(k, d) { try { const v = localStorage.getItem(k); return v ==
 const DEMO = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) && new URLSearchParams(location.search).has('demo'); // demo works only on your own computer
 let ws, mode = store.get('mode', 'bd'), inChat = false, wantMatch = false;
 let online = 0, shown = 0, replyTo = null, uid = 0;
+const initOc = parseInt((($('.oc') && $('.oc').textContent) || '').replace(/,/g, ''), 10);
+if (initOc > 0) online = shown = initOc;
 let inGroup = false, wantGroup = false, myNick = '', myUid = 0, gcount = 0, lastKind = 'chat', reportTarget = null;
 const GROUP_MAX = 20;
 let findMode = 'bd', inMovie = false, groupJoinedAt = 0, lastTextAt = 0, lastVoiceAt = 0, matchAt = 0, exchanged = 0, autoReconnect = true, slotT = null, addaN = 0;
@@ -146,10 +148,11 @@ let authToken = store.get('stb_auth', ''), authUser = null, canFriend = false;
 let friendsData = { friends: [], incoming: [], outgoing: [] }, guestPendingReqs = [], incomingInvites = [], afterAuthAction = null;
 let wantPrivateCreate = false, friendsServerNow = 0, friendsFetchedAt = 0, friendsLastSeenIv = null;
 const sentInvites = new Map();
-function setSentInvite(toUserId, kind, expiresAt) {
+function setSentInvite(toUserId, kind, ttlMs) {
   const id = +toUserId; const old = sentInvites.get(id); if (old && old.timer) clearTimeout(old.timer);
-  const exp = expiresAt || (Date.now() + 30000);
-  const timer = setTimeout(() => { sentInvites.delete(id); renderFriendsSheet(); }, Math.max(1000, exp - Date.now()));
+  const ttl = (typeof ttlMs === 'number' && ttlMs > 0 && ttlMs <= 120000) ? ttlMs : 30000;
+  const exp = Date.now() + ttl;
+  const timer = setTimeout(() => { sentInvites.delete(id); renderFriendsSheet(); }, ttl);
   sentInvites.set(id, { kind, expiresAt: exp, timer });
   renderFriendsSheet();
 }
@@ -287,7 +290,7 @@ function handle(m) {
     case 'friend_err': toast(m.msg || 'Could not send request'); break;
     case 'friend_accepted': toast('👋 ' + m.fromName + ' accepted your friend request!'); if (authUser) send({ t: 'friends_list' }); break;
     case 'friend_invite': onFriendInviteIn(m); break;
-    case 'friend_invite_sent': toast(m.kind === 'movie' ? '🎬 Movie Room invite sent' : '💬 Chat invite sent'); if (m.toUserId) setSentInvite(m.toUserId, m.kind, m.expiresAt); break;
+    case 'friend_invite_sent': toast(m.kind === 'movie' ? '🎬 Movie Room invite sent' : '💬 Chat invite sent'); if (m.toUserId) setSentInvite(m.toUserId, m.kind, m.ttlMs); break;
     case 'friend_invite_no': toast((m.fromName || 'Friend') + ' is busy right now'); if (m.fromUserId) clearSentInvite(m.fromUserId); break;
     case 'friend_invite_cancelled':
       incomingInvites = incomingInvites.filter(x => x.fromUserId !== m.fromId);
@@ -301,7 +304,7 @@ function handle(m) {
 /* ---------- flow ---------- */
 function lockSkip() { const b = $('#skipBtn'); b.disabled = true; setTimeout(() => { b.disabled = false; }, LIM.skipDelay); } // Skip works 2-3 seconds after a match
 function clearMsgs() { msgs.forEach(r => (r.urls || []).forEach(u => { try { URL.revokeObjectURL(u); } catch {} })); msgs.clear(); }
-function removeMsg(id) { const r = msgs.get(id); if (!r) return; (r.urls || []).forEach(u => { try { URL.revokeObjectURL(u); } catch {} }); r.el.remove(); msgs.delete(id); }
+function removeMsg(id) { const r = msgs.get(id); if (!r) return; r.el.querySelectorAll('audio').forEach(a => { a.onerror = null; a.pause(); a.src = ''; }); (r.urls || []).forEach(u => { try { URL.revokeObjectURL(u); } catch {} }); r.el.remove(); msgs.delete(id); }
 function trimDom() { const rows = $('#msgs').querySelectorAll('.row'); for (let i = 0; i < rows.length - LIM.domMax; i++) removeMsg(rows[i].dataset.id); } // keep 100 messages at most
 function showHistory(list) {
   if (!inGroup || !Array.isArray(list) || !list.length) return;
@@ -309,7 +312,7 @@ function showHistory(list) {
   list.forEach(h => addMsg({ id: 'h' + h.id, kind: 'text', body: String(h.body), ts: h.ts, from: h.from, reply: null }, false));
 }
 function resetGroupView() { $$('#msgs .row').forEach(e => removeMsg(e.dataset.id)); sysChip('🌅 Daily reset at 12:00 PM (Bangladesh time). Adda is fresh!'); }
-const DENY_TXT = { movie: 'Movie Room is text only', phone: 'Phone numbers are not allowed', link: 'Links are not allowed', slow: 'Please slow down a little', long: 'That is too long', size: 'That file is too big', locked: 'Photos unlock after 30 seconds or 5 messages', limit: 'You can send 1 photo per day', group: 'Photos are not allowed in আড্ডাবাজি', cooldown: 'Wait a few seconds before the next voice note', vlocked: 'Voice unlocks 30 seconds after you join আড্ডাবাজি', profanity: 'Please keep it respectful', blank: 'Message cannot be empty', duplicate: 'Please do not repeat the same message', reconnecting: 'Stranger is reconnecting — try again in a moment', disconnected: 'Not connected to a chat' };
+const DENY_TXT = { movie: 'Movie Room is text only', phone: 'Phone numbers are not allowed', link: 'Links are not allowed', slow: 'Please slow down a little', long: 'That is too long', size: 'That file is too big', mime: 'Unsupported audio format', locked: 'Photos unlock after 30 seconds or 5 messages', limit: 'You can send 1 photo per day', group: 'Photos are not allowed in আড্ডাবাজি', cooldown: 'Wait a few seconds before the next voice note', vlocked: 'Voice unlocks 30 seconds after you join আড্ডাবাজি', profanity: 'Please keep it respectful', blank: 'Message cannot be empty', duplicate: 'Please do not repeat the same message', reconnecting: 'Stranger is reconnecting — try again in a moment', disconnected: 'Not connected to a chat' };
 function closeAllTransientSheets() {
   $$('.sheet.on').forEach(s => { if (s.id !== 'recCodeSheet') s.classList.remove('on'); });
 }
@@ -872,7 +875,7 @@ async function startRec() {
     try { recStream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
     catch { return toast('Please allow microphone access to send voice messages'); }
   }
-  const types = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+  const types = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'];
   const mt = types.find(t => MediaRecorder.isTypeSupported(t));
   try { rec = new MediaRecorder(recStream, Object.assign(mt ? { mimeType: mt } : {}, { audioBitsPerSecond: 24000 })); }
   catch {
@@ -886,8 +889,9 @@ async function startRec() {
     clearInterval(sampTimer); if (actx) { try { actx.close(); } catch {} }
     const wave = makeWave(samples), dur = recDur;
     if (recCancelled || dur < .6 || !chunks.length) return;
-    const blobType = rec.mimeType || (chunks[0] && chunks[0].type) || 'audio/mp4';
-    const rawBlob = new Blob(chunks, { type: blobType });
+    let rawType = String(rec.mimeType || (chunks[0] && chunks[0].type) || 'audio/mp4').split(';')[0].trim().toLowerCase();
+    if (rawType === 'video/mp4' || !rawType.startsWith('audio/')) rawType = 'audio/mp4';
+    const rawBlob = new Blob(chunks, { type: rawType });
     const fr = new FileReader();
     fr.onload = () => {
       if (fr.result.length > LIM.voiceMax) return toast('Voice note too large — try keeping it under 30s');
@@ -1845,9 +1849,15 @@ function paintAdda() {
   el.classList.toggle('live', addaN > 0);
   ['#addaHint', '#addaHint2'].forEach(id => { const h = $(id); if (h) h.hidden = !(addaN > 0); }); // only shown when real people are in Adda
 }
+let firstStats = true;
 async function pollStats() {
   if (DEMO || document.hidden || !$('#home').classList.contains('on')) return;
-  try { const r = await fetch('/stats', { cache: 'no-store' }); const j = await r.json(); online = j.online; addaN = j.adda; if (!shown) shown = online; paintAdda(); } catch {}
+  try {
+    const r = await fetch('/stats', { cache: 'no-store' }); const j = await r.json();
+    online = Math.max(1, j.online || 0); addaN = j.adda;
+    if (firstStats || !shown) { firstStats = false; shown = online; paintOnline(); }
+    paintAdda();
+  } catch {}
 }
 
 /* ---------- DEMO MODE (open the site with ?demo=1) ---------- */
@@ -1921,14 +1931,15 @@ function onFriendReqOk(m) {
   if ($('#addFriendLastBtn')) $('#addFriendLastBtn').disabled = true;
 }
 function onFriendInviteIn(m) {
-  const exp = m.expiresAt || (Date.now() + 30000);
+  const ttl = (typeof m.ttlMs === 'number' && m.ttlMs > 0 && m.ttlMs <= 120000) ? m.ttlMs : 30000;
+  const exp = Date.now() + ttl;
   incomingInvites = incomingInvites.filter(x => !(x.fromUserId === m.fromUserId && x.kind === m.kind));
   incomingInvites.push({ fromUserId: m.fromUserId, fromName: m.fromName, kind: m.kind, expiresAt: exp });
   setTimeout(() => {
     const before = incomingInvites.length;
     incomingInvites = incomingInvites.filter(x => !(x.fromUserId === m.fromUserId && x.kind === m.kind && x.expiresAt === exp));
     if (incomingInvites.length !== before) { paintFriendDots(); renderFriendsSheet(); }
-  }, Math.max(1000, exp - Date.now()));
+  }, ttl);
   paintFriendDots();
   renderFriendsSheet();
 }
@@ -1996,7 +2007,7 @@ function openFriendsPanel() {
   friendsLastSeenIv = setInterval(() => {
     if (!$('#friendsSheet').classList.contains('on')) { clearInterval(friendsLastSeenIv); friendsLastSeenIv = null; return; }
     renderFriendsSheet();
-  }, 30000);
+  }, 15000);
 }
 $('#homeFriendsBtn').onclick = openFriendsPanel;
 $('#chatFriendsBtn').onclick = openFriendsPanel;
