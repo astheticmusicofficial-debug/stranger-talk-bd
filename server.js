@@ -205,7 +205,7 @@ const server = http.createServer((req, res) => {
       if (err) return simple(res, origin, 404, 'Not found');
       const type = MIME[ext] || 'application/octet-stream';
       if (ext === '.html') {
-        const html = data.toString('utf8').split('{{ORIGIN}}').join(origin).split('{{EMAIL}}').join(CONTACT_EMAIL);
+        const html = data.toString('utf8').split('{{ORIGIN}}').join(origin).split('{{EMAIL}}').join(CONTACT_EMAIL).split('{{ONLINE}}').join(String(Math.max(1, publicOnline())));
         return send200(req, res, origin, type, html, 'no-cache', ext);
       }
       const longCache = url.startsWith('/vendor/') || url.startsWith('/sounds/');
@@ -1711,7 +1711,8 @@ wss.on('connection', (ws, req) => {
             photoLog.get(ws.tok).push(now); ipPhotoLog.get(ws.ip).push(now);
           } else if (kind === 'voice') {
             dur = Math.max(0, +m.dur || 0);
-            if (!/^data:audio\/(mp4|aac|x-m4a|m4a|webm|ogg)(;[a-z0-9=.+-]+)*;base64,/i.test(body) || body.length > VOICE_MAX_CHARS) return deny('size');
+            if (!/^data:audio\/(mp4|aac|x-m4a|m4a|webm|ogg|mpeg|wav)(;\s*[a-z0-9="'.+-]+)*;base64,/i.test(body)) return deny('mime');
+            if (body.length > VOICE_MAX_CHARS) return deny('size');
             if (dur > (inRoom ? VOICE_MAX_GROUP_S : VOICE_MAX_S) + 1) return deny('long');
             if (inRoom && now - ws.joinedAt < VOICE_LOCK_MS) return deny('vlocked');
             if (now - ws.lastVoice < VOICE_GAP_MS) return deny('cooldown');
@@ -2171,9 +2172,9 @@ wss.on('connection', (ws, req) => {
             if (!data.friends.some(f => f.id === toId)) return;
             const expiresAt = Date.now() + 30000;
             pendingInvites.set(ws.user.id + ':' + toId, { kind, expiresAt });
-            const sent = sendToUser(toId, { t: 'friend_invite', fromUserId: ws.user.id, fromName: ws.user.uname, kind, expiresAt });
+            const sent = sendToUser(toId, { t: 'friend_invite', fromUserId: ws.user.id, fromName: ws.user.uname, kind, expiresAt, ttlMs: 30000 });
             if (!sent) { pendingInvites.delete(ws.user.id + ':' + toId); send(ws, { t: 'friend_err', msg: 'Friend is offline' }); }
-            else send(ws, { t: 'friend_invite_sent', kind, toUserId: toId, expiresAt });
+            else send(ws, { t: 'friend_invite_sent', kind, toUserId: toId, expiresAt, ttlMs: 30000 });
           }).catch(() => {});
           break;
         }
@@ -2327,7 +2328,7 @@ setInterval(() => {
   wss.clients.forEach(c => {
     if (!c.isAlive) {
       c.missedPings = (c.missedPings || 0) + 1;
-      if (c.missedPings >= 4) return c.terminate();
+      if (c.missedPings >= 3) return c.terminate();
     } else {
       c.missedPings = 0;
     }
@@ -2343,7 +2344,7 @@ setInterval(() => {
     }
     if (now - c.lastAct > IDLE_MS) { send(c, { t: 'idle' }); c.close(4001, 'idle'); }
   });
-}, Math.min(30000, Math.max(500, IDLE_MS / 2)));
+}, Math.min(15000, Math.max(500, IDLE_MS / 2)));
 
 // online counters for everybody every 10 seconds (the text is made once, then sent to all)
 setInterval(() => { // the 10-second batch: the only broadcast when 200 or more people are online
